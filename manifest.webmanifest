@@ -1,0 +1,22 @@
+{
+  "name": "Ewishare — rooms, chat, files & films",
+  "short_name": "Ewishare",
+  "description": "Create share rooms, chat, send files and host films. People join with a code.",
+  "start_url": "./#rooms",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070b16",
+  "theme_color": "#070b16",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Rooms", "url": "./#rooms" },
+    { "name": "Chat", "url": "./#chat" },
+    { "name": "Help", "url": "./#help" }
+  ]
+}

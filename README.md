@@ -1,104 +1,116 @@
-# CipherVault — encrypted vault PWA
+# Ewishare — rooms, chat, files & films (installable PWA)
 
-A zero-server, installable, offline-first vault for logins, cards and secure notes.
-All cryptography happens locally in your browser with the native WebCrypto engine.
-There is no backend, no account, no tracking, and no network calls after load.
+Create a room, give people the join code, and everyone in the room can chat,
+send files and watch films together — from any phone or computer. The host
+controls downloads, sees exactly who joined, and can remove or block anyone.
 
-- **Cipher:** AES-256-GCM (authenticated encryption), 128-bit tag
-- **Key derivation:** PBKDF2-SHA-256, 600,000 iterations, random 128-bit salt
-- **Storage:** localStorage holds *ciphertext only*; the key lives in memory and is dropped on lock
-- **Extras:** idle auto-lock, unlock brute-force throttle, clipboard auto-clear (30 s), CSPRNG password generator, encrypted export/import, password health audit
-- **PWA:** manifest + service worker, installable, fully offline after first load
+Zero dependencies: the backend is a single Node file using only built-ins,
+and the front-end is plain HTML/CSS/JS. It is a proper PWA: installable,
+offline-capable shell, icons, manifest, service worker.
 
----
+## Two ways it runs (this is the core design)
 
-## Do I need Cloudflare, or is GitHub enough?
+| | Server mode | Local mode |
+| --- | --- | --- |
+| Where | `node server.js` — your machine, a VPS, Render/Railway/Fly.io | GitHub Pages, any static host |
+| Rooms shared between devices | **yes** — people join with the code from anywhere | no — this device only |
+| Files & films | stored on the server, streamed with seeking (HTTP Range) | stored in your browser (IndexedDB) |
+| Member list, blocking, passwords | **real**, enforced by the server | same device only |
+| PWA install / offline | yes | yes, fully offline |
 
-**GitHub Pages alone is enough — you do not need Cloudflare.**
+The app detects the mode by calling `/api/health` and adapts honestly —
+nothing is faked either way.
 
-Why: CipherVault is 100% client-side. A PWA is installable and can register a service worker as long as it is served over **HTTPS**, and GitHub Pages already serves everything over HTTPS (`https://<user>.github.io/<repo>/`). This project uses only relative paths (`./`, `css/…`, `js/…`), so it works unchanged at a repository sub-path.
+## Repo contents
 
-Cloudflare becomes useful only if you later want:
-- a **custom domain** (e.g. `vault.yourname.com`) — free plan DNS works
-- **CDN edge-caching** for global speed (Pages already uses Fastly, honestly fine)
-- a **backend API** (Workers) — CipherVault deliberately has none
+- `index.html` — all pages: Rooms, Files, Film, Chat, People & Blocked, Help
+- `styles.css` — the glassy dark design system
+- `app.js` — all page logic: modals, dropdowns, toasts, uploads with
+  progress, film player, live chat with polling + unread badge, download
+  toggle, member lists, IndexedDB persistence, optional end-to-end encryption
+- `server.js` — the real backend (rooms, codes, passwords, chat, uploads,
+  Range streaming, host controls, rate limits, security headers)
+- `sw.js`, `manifest.webmanifest`, `icons/` — the PWA
+- `test/run.mjs` — automated API + crypto + upload-abort test suite
+  (`node test/run.mjs`)
+- `package.json`, `.gitignore`, `.nojekyll`, `README.md`, `CHANGES.md`
 
-If you ever add a backend, you must then move off GitHub Pages (it is static-only) — Cloudflare Pages + Workers is the natural choice at that point.
+## Put it on GitHub Pages (local mode)
 
-## Deploy to GitHub Pages (5 minutes)
+1. Push every file of this repo to a GitHub repository.
+2. Repo → Settings → Pages → Branch `main`, folder `/ (root)` → Save.
+3. Open `https://your-name.github.io/ewishare/`.
 
-1. Create a repository on GitHub (e.g. `ciphervault`).
-2. Push these files to the default branch:
-   ```
-   git init
-   git add .
-   git commit -m "CipherVault v1.0.0"
-   git branch -M main
-   git remote add origin https://github.com/<user>/ciphervault.git
-   git push -u origin main
-   ```
-3. GitHub → your repo → **Settings → Pages** → Build and deployment →
-   Source: **Deploy from a branch** → Branch: `main` / `(root)` → Save.
-4. Wait ~1 minute. Your app is at `https://<user>.github.io/ciphervault/` — open it,
-   open the menu, and you should see the app; DevTools → Application → Manifest + Service Worker.
-5. To update: push new commits. Bump `VERSION` in `sw.js` so browsers refresh their cache
-   (the app also toasts "Update available" when a new service worker is ready).
+That link runs the PWA in local mode: install it, create rooms, send files,
+host films — all on your own device, persisted in your browser, working
+offline. Other people cannot join through GitHub Pages because GitHub Pages
+never executes a backend. That is a GitHub limit, not a missing file.
 
-`.nojekyll` is included so GitHub Pages serves files as-is.
+## Do I need Cloudflare too?
 
-## Run locally
+**No.** GitHub alone is enough for the site itself, and adding Cloudflare
+Pages would not give you the full version either — Cloudflare Pages is
+static-only, exactly like GitHub Pages, so `server.js` never executes there.
+What the full version needs is a **Node host**:
 
-```
-cd ciphervault
-python3 -m http.server 8013
-# open http://localhost:8013/
-```
-A service worker requires http(s) — it will register on localhost; it will not start
-from a `file://` URL. Opening `index.html` directly still works, minus offline caching.
+- **Render / Railway / Fly.io** (free tiers) — connect this same GitHub repo,
+  start command `npm start`, attach a persistent disk for the `data` folder.
+- **Your own machine / VPS** — `node server.js`, open `http://localhost:3000`.
 
-## File structure
+Cloudflare remains *optional* and useful only for: a custom domain / CDN in
+front of your Node host, or a Cloudflare Tunnel if you run the server at
+home. It is never required.
 
-```
-ciphervault/
-  index.html          app shell: header, tabs (Vault / Security / Guide), modals, SVG sprite
-  css/styles.css      dark + light themes, responsive, no CSS frameworks
-  js/crypto.js        WebCrypto: PBKDF2, AES-GCM, generator, entropy estimator
-  js/vault.js         vault state machine: create/unlock/lock/persist, throttle, auto-lock
-  js/ui.js            modals (focus-trapped), dropdown, toasts, tabs, HTML escaping
-  js/app.js           wiring, rendering, health audit, export/import, install flow
-  sw.js               service worker: precache + stale-while-revalidate
-  manifest.json       PWA manifest (relative start_url — sub-path safe)
-  icons/              real PNG icons (regular + maskable + apple-touch)
-  .nojekyll          tells GitHub Pages not to process the site
-  LICENSE             MIT
-```
+Summary: GitHub = fine for the PWA + local mode · Node host = required for
+real shared rooms · Cloudflare = optional extra.
 
-## Security notes — what is true and what is not
+## Security model (read this once)
 
-True:
-- Every byte in localStorage is AES-256-GCM ciphertext (open DevTools → Application → localStorage and look: no plaintext).
-- The key is derived from your passphrase and never persisted; locking drops it.
-- Content-Security-Policy: `default-src 'self'` — outbound requests are blocked at the browser level. Zero requests happen after page load.
-- Export files are ciphertext; safe to store anywhere.
-- Failed unlocks escalate a lockout (30 s → 60 s → … capped 5 min) within the browser session.
+- Room passwords: salted **scrypt** hashes, **timing-safe** comparison.
+- Sessions: 256-bit random cookies, `HttpOnly`, `SameSite=Lax`, `Secure`
+  behind HTTPS.
+- Rate limits (per IP): 10 failed joins / 15 min, 300 API calls / min,
+  30 session changes / min, 20 uploads / min, 10 room creations / min,
+  30 chat messages / min.
+- Caps: 50 rooms per user, 500 files per room, 500 messages per room
+  (oldest trimmed), 10 GB per file, 1 MB JSON bodies.
+- Headers on every response: CSP, `nosniff`, `DENY` framing, no referrer,
+  no camera/mic/geo.
+- Only the host ever receives the member list. The download toggle is
+  **enforced by the server** — when it is off, the server refuses download
+  requests, it does not merely hide a button.
+- **Optional end-to-end encryption for file rooms**: AES-GCM-256, key
+  derived with PBKDF2-SHA-256 (420,000 iterations). The passphrase never
+  leaves the browser; the server stores ciphertext only. Films cannot be
+  encrypted (streaming with seeking needs plain bytes). If you forget the
+  passphrase, nobody — including the host — can recover the files.
+- **Room chat**: everyone in the room can write; the page polls every few
+  seconds so messages arrive live, with an unread badge on the Chat tab.
+  Only room members can read or write — removed/blocked people are cut off
+  immediately. Chat is stored as-is on the server (NOT end-to-end encrypted —
+  only files can be). Only the host can clear the chat; deleting the room
+  deletes its chat. Local mode: chat persists in your browser like rooms
+  and files.
+- Local mode keeps everything in your browser (IndexedDB); nothing is
+  uploaded anywhere.
 
-Honest limits:
-- This is a client-side app: a compromised browser or OS defeats any in-page crypto.
-- localStorage is per-browser, per-device, and a "wipe site data" in browser settings erases the vault — export backups.
-- The passphrase cannot be recovered. There is no reset, no hint, no backdoor — that is the design, not a bug.
-- Clipboard auto-clear is best-effort (browser APIs are async and may be denied).
-- Auto-lock is a convenience, not a hard security boundary; close the app or press Ctrl+L when you step away.
+## Tests
 
-## Testing performed on this build
+`node test/run.mjs` spins up the server on a random port with a temporary
+data folder and runs ~80 assertions: auth, rooms, join, uploads, HTTP Range
+(including suffix ranges and 416), download-toggle enforcement, chat
+(send/list/polling-after/clear/permissions/persistence), member
+remove/block/unblock, leave, delete (files AND chat cleanup), caps, rate
+limits, security headers, static/PWA assets, HEAD requests, aborted uploads
+(partial files must not be registered), and the WebCrypto round-trip used for
+E2EE.
 
-- Node unit tests of the exact crypto module shipped in `js/crypto.js`:
-  round-trip, wrong-passphrase rejection, tampered-ciphertext rejection, AAD mismatch rejection,
-  IV uniqueness, PBKDF2 determinism, unbiased generator charset guarantees, entropy estimator.
-- Static checks: `node --check` on all JS, manifest JSON validity, PNG icon dimensions, every
-  referenced asset exists, CSP meta present, service-worker precache list matches real files.
-- Browser end-to-end: create vault, add entry, verify localStorage holds no plaintext, lock,
-  failed unlock, correct unlock, persistence across reload.
+## Rules built in
 
-## License
+- Downloads are OFF by default: no download button for anyone and the server
+  refuses download requests. Films still play. The host turns downloads on.
+- Only the host sees who joined. Remove = out, but the code still works.
+  Block = the code stops working until unblocked.
+- Deleting a file removes it from the room immediately, for everyone.
 
-MIT — see LICENSE.
+See `CHANGES.md` for everything that was fixed and added in this version.

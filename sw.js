@@ -1,76 +1,70 @@
-/* ============================================================
-   CipherVault — service worker
-   App shell precache + stale-while-revalidate for assets,
-   network-first for navigations with cache fallback.
-   Bump VERSION on every deploy to activate cache refresh.
-   ============================================================ */
+"use strict";
+/* Ewishare service worker — offline app shell.
+   API calls always go to the network (live data). Static shell is cached
+   so the app opens offline; local-mode rooms (IndexedDB) work offline too. */
 
-const VERSION = 'ciphervault-v1.0.0';
-const SHELL = [
-  './',
-  './index.html',
-  './css/styles.css',
-  './js/crypto.js',
-  './js/vault.js',
-  './js/ui.js',
-  './js/app.js',
-  './manifest.json',
-  './icons/icon-32.png',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-192.png',
-  './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png'
+var VERSION = "ewishare-shell-v4";
+var SHELL = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./app.js",
+  "./manifest.webmanifest",
+  "./icons/favicon.svg",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/maskable-512.png",
+  "./icons/apple-touch-icon.png"
 ];
 
-self.addEventListener('install', (e) => {
+self.addEventListener("install", function (e) {
   e.waitUntil(
     caches.open(VERSION)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting())
+      .then(function (c) { return c.addAll(SHELL); })
+      .then(function () { return self.skipWaiting(); })
   );
 });
 
-self.addEventListener('activate', (e) => {
+self.addEventListener("activate", function (e) {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
+      .then(function (keys) {
+        return Promise.all(keys
+          .filter(function (k) { return k !== VERSION; })
+          .map(function (k) { return caches.delete(k); }));
+      })
+      .then(function () { return self.clients.claim(); })
   );
 });
 
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET') return;
+self.addEventListener("fetch", function (e) {
+  if (e.request.method !== "GET") return;
+  var url = new URL(e.request.url);
+  if (url.pathname.indexOf("/api/") >= 0) return; // live data only
 
-  const url = new URL(req.url);
-  if (url.origin !== location.origin) return; // never touch cross-origin
-
-  // Navigations: network-first, cache fallback (offline).
-  if (req.mode === 'navigate') {
+  if (e.request.mode === "navigate") {
     e.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(VERSION).then((c) => c.put('./index.html', copy));
-          return res;
-        })
-        .catch(() => caches.match('./index.html').then((c) => c || caches.match('./')))
+      fetch(e.request).then(function (r) {
+        var copy = r.clone();
+        caches.open(VERSION).then(function (c) { c.put("./index.html", copy); });
+        return r;
+      }).catch(function () {
+        return caches.match("./index.html");
+      })
     );
     return;
   }
 
-  // Static assets: stale-while-revalidate — instant from cache, refreshed in background.
   e.respondWith(
-    caches.match(req).then((cached) => {
-      const refresh = fetch(req).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(VERSION).then((c) => c.put(req, copy));
+    caches.match(e.request, { ignoreSearch: true }).then(function (hit) {
+      if (hit) return hit;
+      return fetch(e.request).then(function (r) {
+        if (r.ok && url.origin === self.location.origin) {
+          var copy = r.clone();
+          caches.open(VERSION).then(function (c) { c.put(e.request, copy); });
         }
-        return res;
-      }).catch(() => null);
-      return cached || refresh;
+        return r;
+      });
     })
   );
 });
