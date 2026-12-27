@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ewishare</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Ewishare</div>
+  <nav>
+    <button data-page="rooms" class="nav active">Rooms</button>
+    <button data-page="send" class="nav">Send Files</button>
+    <button data-page="film" class="nav">Host Film</button>
+    <button data-page="people" class="nav">People &amp; Blocked</button>
+    <button data-page="help" class="nav">Help</button>
+  </nav>
+</header>
+
+<main>
+  <div id="modeBanner" class="banner">Checking how this copy is running…</div>
+  <div id="notice" class="notice" hidden></div>
+  <div id="errorBox" class="error" hidden></div>
+  <div id="progressWrap" class="progress" hidden>
+    <div id="progressLabel">Uploading…</div>
+    <div class="bar"><div id="progressBar"></div></div>
+  </div>
+
+  <section id="page-rooms" class="page">
+    <h1>Rooms</h1>
+    <p class="sub">Create a room, give people the join code (and password, if you
+    set one), and they enter from any phone or computer. As host you see exactly
+    who joined, and you can remove or block anyone.</p>
+    <label class="field">Your name (shown in rooms)
+      <input id="nameInput" placeholder="e.g. Alex" autocomplete="name">
+    </label>
+    <div class="grid2">
+      <div class="card">
+        <h2>Create a room</h2>
+        <label class="field">Room name
+          <input id="roomName" placeholder="Room name">
+        </label>
+        <div class="row">
+          <button class="chip active" data-kind="files">Send files</button>
+          <button class="chip" data-kind="film">Host film</button>
+        </div>
+        <label class="field">Room password (optional)
+          <input id="roomPassword" type="password" placeholder="Leave empty for no password">
+        </label>
+        <button id="createBtn" class="btn">Create room</button>
+      </div>
+      <div class="card">
+        <h2>Join with a code</h2>
+        <label class="field">Room code
+          <input id="joinCode" class="code" placeholder="ROOM CODE">
+        </label>
+        <label class="field">Password (if the host set one)
+          <input id="joinPassword" type="password" placeholder="Password">
+        </label>
+        <button id="joinBtn" class="btn">Join room</button>
+      </div>
+    </div>
+    <h2 class="section">Your rooms</h2>
+    <ul id="roomsList" class="list"></ul>
+    <p id="roomsEmpty" class="sub">No rooms yet — create your first one above.</p>
+  </section>
+
+  <section id="page-send" class="page" hidden>
+    <h1>Send Files</h1>
+    <p class="sub">Files go into the room, so everyone who joined — in any
+    country, on any device — gets the same file. A download returns the exact
+    bytes that were uploaded. There is no download button at all unless the
+    host turns downloads on.</p>
+    <div class="roomBar" id="sendRoomBar"></div>
+    <label class="drop">
+      <input type="file" id="sendInput" multiple hidden>
+      <span>Choose files to send to this room</span>
+    </label>
+    <h2 class="section">Files in this room</h2>
+    <ul id="sendList" class="list"></ul>
+    <p id="sendEmpty" class="sub">Nothing here yet.</p>
+  </section>
+
+  <section id="page-film" class="page" hidden>
+    <h1>Host Film</h1>
+    <p class="sub">Upload a film to the room and everyone who joined can watch
+    it here — play, pause, seek — on phone or computer, at the quality you
+    uploaded. They only get a download button if you turn downloads on.</p>
+    <div class="roomBar" id="filmRoomBar"></div>
+    <label class="drop">
+      <input type="file" id="filmInput" accept="video/*" hidden>
+      <span>Choose a film to host in this room</span>
+    </label>
+    <div id="playerWrap" class="card" hidden>
+      <video id="player" controls playsinline></video>
+      <div class="row spread">
+        <strong id="playingName"></strong>
+        <span id="playingSize" class="meta"></span>
+      </div>
+    </div>
+    <h2 class="section">Films in this room</h2>
+    <ul id="filmList" class="list"></ul>
+    <p id="filmEmpty" class="sub">No film hosted yet.</p>
+  </section>
+
+  <section id="page-people" class="page" hidden>
+    <h1>People &amp; Blocked</h1>
+    <p class="sub">Only the host sees who joined. Other people in the room
+    never see this list. Remove someone and they are out; block them and the
+    code stops working for them until you unblock.</p>
+    <div class="roomBar" id="peopleRoomBar"></div>
+    <div id="peopleContent"></div>
+  </section>
+
+  <section id="page-help" class="page" hidden>
+    <h1>Help</h1>
+    <div class="card">
+      <h2>How this copy runs</h2>
+      <p class="sub">This ZIP is the complete Ewishare site. If you uploaded it
+      to GitHub Pages, the pages run in local mode: rooms, files and films work
+      on this device only, because GitHub Pages only serves files and never
+      runs a backend.</p>
+      <p class="sub">For the full version — other people joining with the code
+      from their own phones and countries, files and films sent between
+      devices, member lists and blocking — deploy this same repo to any Node
+      host (Render, Railway, Fly.io, a VPS) or run it yourself:</p>
+      <p class="mono">node server.js</p>
+      <p class="sub">Then open the address it prints. No install step and no
+      dependencies: server.js uses only Node built-ins. Uploaded files and
+      room data are stored in a data folder next to server.js, so keep that
+      folder on a disk that survives restarts.</p>
+      <h2>Downloads toggle</h2>
+      <p class="sub">Downloads are off by default. While off, nobody gets a
+      download button and the server refuses download requests; films can
+      still be watched. Turn it on in the room bar and everyone in the room
+      can download.</p>
+      <h2>Passwords</h2>
+      <p class="sub">A room password is optional. On the server it is stored
+      only as a salted scrypt hash, never as plain text.</p>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>
