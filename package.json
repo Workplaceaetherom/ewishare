@@ -1,11 +1,11 @@
 {
   "name": "ewishare",
-  "version": "2.1.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Ewishare — installable PWA with share rooms, chat, file sending and film hosting. Optional room passwords, end-to-end encrypted file rooms, host download toggle, member lists and blocking. Zero dependencies.",
+  "description": "eWiShare — rooms, chat, file sending and film hosting with a host download toggle, member lists and blocking. Zero dependencies.",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/run.mjs"
+    "test": "node --test tests/unit.test.mjs"
   },
   "engines": {
     "node": ">=18"

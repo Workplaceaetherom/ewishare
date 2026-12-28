@@ -1,52 +1,52 @@
 "use strict";
-/* Ewishare backend — the real server.
-   Run it with:  node server.js
-   No dependencies and no install step: only Node built-ins (Node 18+).
-
-   It serves the site (index.html, styles.css, app.js, manifest, icons, sw.js)
-   and the API: rooms with join codes and optional passwords, room chat, file
-   uploads and downloads, film streaming with seeking (HTTP Range), the
-   host's download toggle, host-only member lists, remove / block / unblock,
-   optional end-to-end-encrypted rooms (the server just stores ciphertext).
-   Chat messages are stored as-is (chat is NOT end-to-end encrypted — only
-   files can be); only room members can read or write them.
-
-   Security: scrypt-hashed room passwords with timing-safe compare, random
-   256-bit session cookies (HttpOnly, SameSite=Lax, Secure behind HTTPS),
-   per-IP rate limits, room/file caps, CSP and other security headers on
-   every response, server-enforced download toggle, HEAD + correct suffix
-   Range handling, and aborted uploads are discarded instead of registered.
-
-   Data lives in ./data (db.json + uploaded files) — or EWISHARE_DATA.
-   Keep that folder on a disk that survives restarts. */
+/* ============================================================
+   eWiShare backend — the real server. Run it with:
+       node server.js            (or: npm start)
+   Zero dependencies, zero install: Node built-ins only.
+   YOUR DEVICE IS THE SERVER: it prints localhost + Wi-Fi LAN
+   addresses so phones and computers on the same network join
+   for real. It serves the site (index.html, styles.css, app.js,
+   util.js, ui.js, icons, legal pages) and the API:
+     - rooms with join codes and optional scrypt-hashed passwords
+     - room chat (messages live in the room, host can clear)
+     - file uploads, downloads and film streaming with HTTP Range seeking
+     - host download toggle, ENFORCED here (not just hidden in the page)
+     - host-only member list, remove / block / unblock
+     - sessions via HttpOnly cookie, brute-force rate limiting
+   Data lives in ./data (db.json + uploaded files). Keep that
+   folder on a disk that survives restarts.
+   ============================================================ */
 
 var http = require("http");
 var fs = require("fs");
 var path = require("path");
 var crypto = require("crypto");
+var os = require("os");
 
-var PORT = process.env.PORT || 3000;
+/* ---- config ---- */
+var args = process.argv.slice(2);
+var PORT = Number(process.env.PORT || 0);
+for (var i = 0; i < args.length - 1; i++) {
+  if (args[i] === "--port" || args[i] === "-p") PORT = Number(args[i + 1]);
+}
+if (!PORT || PORT < 0) PORT = 3000;
+
 var ROOT = __dirname;
-var DATA_DIR = process.env.EWISHARE_DATA
-  ? path.resolve(process.env.EWISHARE_DATA) : path.join(ROOT, "data");
+var DATA_DIR = path.join(ROOT, "data");
 var UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 var DB_FILE = path.join(DATA_DIR, "db.json");
-
-var MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;        // 10 GB per file
-var MAX_ROOMS_PER_USER = Number(process.env.EWISHARE_MAX_ROOMS || 50);
-var MAX_FILES_PER_ROOM = Number(process.env.EWISHARE_MAX_FILES || 500);
-var MAX_MESSAGES_PER_ROOM = 500;                     // oldest are trimmed
-var MAX_JSON_BYTES = 1024 * 1024;                    // 1 MB request bodies
+var MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;   /* 10 GB per file */
+var MAX_MSG_LEN = 1000;
+var MAX_MESSAGES = 500;                          /* kept per room  */
+var MAX_ROOMS_PER_USER = 100;
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-var db = { users: {}, rooms: [], members: [], files: [], messages: [], msgSeq: 0 };
+var db = { users: {}, rooms: [], members: [], files: [] };
 try {
   var loaded = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
   if (loaded && loaded.rooms) db = loaded;
 } catch (e) { /* first run: start empty */ }
-db.messages = Array.isArray(db.messages) ? db.messages : [];   // older data folders
-db.msgSeq = Number(db.msgSeq) || 0;
 
 function save() {
   var tmp = DB_FILE + ".tmp";
@@ -70,48 +70,31 @@ function passwordOk(room, password) {
   return attempt.length === real.length && crypto.timingSafeEqual(attempt, real);
 }
 
-/* ---------- security headers (every response) ---------- */
-var SECURITY_HEADERS = {
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
-  "Referrer-Policy": "no-referrer",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-  "Content-Security-Policy":
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; " +
-    "connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; " +
-    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-};
-function isHttps(req) {
-  return String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
-}
-
-/* ---------- rate limiting (per IP, in-memory) ---------- */
+/* ---- rate limiting (brute-force guard) ---- */
 var buckets = new Map();
-function allow(key, limit, windowMs) {
+function rateLimited(ip) {
   var now = Date.now();
-  var b = buckets.get(key);
-  if (!b || now > b.reset) { b = { count: 0, reset: now + windowMs }; buckets.set(key, b); }
-  b.count++;
-  return b.count <= limit;
+  var b = buckets.get(ip);
+  if (!b || now > b.reset) { b = { n: 0, reset: now + 60000 }; buckets.set(ip, b); }
+  b.n++;
+  if (buckets.size > 5000) buckets.clear(); /* memory guard */
+  return b.n > 30; /* 30 session/join attempts per minute per IP */
 }
 setInterval(function () {
   var now = Date.now();
-  buckets.forEach(function (b, k) { if (now > b.reset) buckets.delete(k); });
+  buckets.forEach(function (b, ip) { if (now > b.reset) buckets.delete(ip); });
 }, 60000).unref();
-function ipOf(req) {
-  var xff = req.headers["x-forwarded-for"];
-  if (xff) return String(xff).split(",")[0].trim();
-  return (req.socket && req.socket.remoteAddress) || "unknown";
-}
 
-/* ---------- helpers ---------- */
+/* ---- helpers ---- */
 function sendJson(res, status, body, extraHeaders) {
-  if (res.writableEnded || res.destroyed) return;
   var text = JSON.stringify(body);
-  var headers = Object.assign({}, SECURITY_HEADERS);
-  headers["Content-Type"] = "application/json";
-  headers["Content-Length"] = Buffer.byteLength(text);
-  if (extraHeaders) Object.assign(headers, extraHeaders);
+  var headers = Object.assign({
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(text),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY"
+  }, extraHeaders || {});
   res.writeHead(status, headers);
   res.end(text);
 }
@@ -121,7 +104,7 @@ function readJson(req) {
     var chunks = [], size = 0;
     req.on("data", function (c) {
       size += c.length;
-      if (size > MAX_JSON_BYTES) { reject(new Error("Request too large.")); req.destroy(); return; }
+      if (size > 1024 * 1024) { reject(new Error("Request too large.")); req.destroy(); return; }
       chunks.push(c);
     });
     req.on("end", function () {
@@ -138,13 +121,9 @@ function authUser(req) {
   if (!match) return null;
   return db.users[match[1]] || null;
 }
-function roomById(id) {
-  return db.rooms.filter(function (r) { return r.id === id; })[0] || null;
-}
+function roomById(id) { return db.rooms.filter(function (r) { return r.id === id; })[0] || null; }
 function memberOf(roomId, userId) {
-  return db.members.filter(function (m) {
-    return m.roomId === roomId && m.userId === userId;
-  })[0] || null;
+  return db.members.filter(function (m) { return m.roomId === roomId && m.userId === userId; })[0] || null;
 }
 function canAccess(room, user) {
   if (!user) return false;
@@ -157,8 +136,6 @@ function summary(room, user) {
     id: room.id, code: room.code, name: room.name, kind: room.kind,
     hostName: room.hostName, isHost: room.hostId === user.id,
     downloadsEnabled: !!room.downloadsEnabled,
-    e2ee: !!room.e2ee,
-    hasPassword: !!room.passwordHash,
     fileCount: db.files.filter(function (f) { return f.roomId === room.id; }).length,
     memberCount: db.members.filter(function (m) {
       return m.roomId === room.id && m.status === "active";
@@ -172,76 +149,71 @@ function fileView(f, user) {
     url: "api/files/" + f.id
   };
 }
-function msgView(m, room, user) {
-  return {
-    id: m.id, seq: m.seq, author: m.author, text: m.text,
-    createdAt: m.createdAt,
-    mine: m.userId === user.id,
-    host: m.userId === room.hostId
-  };
+function msgView(m) {
+  return { id: m.id, userId: m.userId, name: m.name, text: m.text, ts: m.ts, host: !!m.host };
 }
 function detail(room, user) {
   var isHost = room.hostId === user.id;
-  return {
+  var msgs = (room.messages || []).slice(-MAX_MESSAGES).map(msgView);
+  var d = {
     room: summary(room, user),
-    // Only the host ever receives the member list.
+    /* only the host ever receives the member list */
     members: isHost ? db.members.filter(function (m) { return m.roomId === room.id; })
       .map(function (m) {
-        return { id: m.id, displayName: m.displayName, status: m.status, joinedAt: m.joinedAt };
+        return { id: m.id, displayName: m.displayName, status: m.status, joinedAt: m.joinedAt,
+          host: db.rooms.some(function (r) { return r.hostId === m.userId && r.id === m.roomId; }) };
       }) : [],
     memberCount: summary(room, user).memberCount,
-    messageCount: db.messages.filter(function (m) { return m.roomId === room.id; }).length,
+    fileCount: db.files.filter(function (f) { return f.roomId === room.id; }).length,
     files: db.files.filter(function (f) { return f.roomId === room.id; })
       .sort(function (a, b) { return b.createdAt < a.createdAt ? -1 : 1; })
-      .map(function (f) { return fileView(f, user); })
+      .map(function (f) { return fileView(f, user); }),
+    messages: msgs
   };
+  return d;
 }
 
-/* ---------- API ---------- */
+/* ============================================================ API */
 function handleApi(req, res, url) {
-  var parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
+  var parts = url.pathname.split("/").filter(Boolean); /* ["api", ...] */
   var method = req.method;
-  var ip = ipOf(req);
+  var ip = req.socket.remoteAddress || "unknown";
 
   if (parts[1] === "health" && method === "GET") {
-    return sendJson(res, 200, { ok: true, app: "ewishare" });
+    return sendJson(res, 200, { ok: true, app: "ewishare", version: "2.0" });
   }
 
-  /* session */
   if (parts[1] === "session" && method === "POST") {
-    if (!allow("sess:" + ip, 30, 60000)) return sendError(res, 429, "Too many attempts. Wait a minute.");
+    if (rateLimited(ip)) return sendError(res, 429, "Too many attempts from your address. Wait a minute.");
     return readJson(req).then(function (body) {
       var name = String(body.name || "").trim().slice(0, 40);
       if (!name) return sendError(res, 400, "Write your name first.");
       var existing = authUser(req);
       if (existing) {
         existing.name = name; save();
-        return sendJson(res, 200, { name: name });
+        return sendJson(res, 200, { id: existing.id, name: name });
       }
       var token = crypto.randomBytes(32).toString("hex");
-      db.users[token] = { id: uid(), name: name };
+      var user = { id: uid(), name: name };
+      db.users[token] = user;
       save();
-      sendJson(res, 200, { name: name }, {
+      sendJson(res, 200, { id: user.id, name: name }, {
         "Set-Cookie": "ewishare_token=" + token +
-          "; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000" +
-          (isHttps(req) ? "; Secure" : "")
+          "; HttpOnly; Path=/; SameSite=Lax; Max-Age=31536000"
       });
     }).catch(function (e) { sendError(res, 400, e.message); });
   }
 
   var user = authUser(req);
   if (parts[1] === "me" && method === "GET") {
-    if (!user) return sendError(res, 401, "Not signed in yet.");
-    return sendJson(res, 200, { name: user.name });
+    /* 200 with nulls when there is no session yet: keeps the browser
+       console clean instead of logging a 401 on every first visit */
+    if (!user) return sendJson(res, 200, { id: null, name: null });
+    return sendJson(res, 200, { id: user.id, name: user.name });
   }
   if (!user) return sendError(res, 401, "Write your name first, then try again.");
 
-  /* general API rate limit */
-  if (!allow("api:" + ip, 300, 60000)) {
-    return sendError(res, 429, "Too many requests. Slow down for a minute.");
-  }
-
-  /* rooms collection */
+  /* /api/rooms */
   if (parts[1] === "rooms" && parts.length === 2) {
     if (method === "GET") {
       var mine = db.rooms.filter(function (r) { return canAccess(r, user); })
@@ -250,13 +222,11 @@ function handleApi(req, res, url) {
       return sendJson(res, 200, mine);
     }
     if (method === "POST") {
-      if (!allow("roomcreate:" + ip, 10, 60000)) return sendError(res, 429, "Too many rooms too fast. Wait a minute.");
       return readJson(req).then(function (body) {
         var name = String(body.name || "").trim().slice(0, 80);
         if (!name) return sendError(res, 400, "Give the room a name.");
-        var owned = db.rooms.filter(function (r) { return r.hostId === user.id; }).length;
-        if (owned >= MAX_ROOMS_PER_USER) {
-          return sendError(res, 429, "You already have the maximum of " + MAX_ROOMS_PER_USER + " rooms.");
+        if (db.rooms.filter(function (r) { return r.hostId === user.id; }).length >= MAX_ROOMS_PER_USER) {
+          return sendError(res, 400, "You already host many rooms. Delete one first.");
         }
         var code = makeCode();
         while (db.rooms.some(function (r) { return r.code === code; })) code = makeCode();
@@ -264,8 +234,7 @@ function handleApi(req, res, url) {
           id: uid(), code: code, name: name,
           kind: body.kind === "film" ? "film" : "files",
           hostId: user.id, hostName: user.name,
-          downloadsEnabled: false,
-          e2ee: body.kind === "film" ? false : !!body.e2ee,
+          downloadsEnabled: false, messages: [],
           passwordSalt: null, passwordHash: null,
           createdAt: new Date().toISOString()
         };
@@ -279,13 +248,11 @@ function handleApi(req, res, url) {
     }
   }
 
-  /* join */
+  /* POST /api/rooms/join */
   if (parts[1] === "rooms" && parts[2] === "join" && method === "POST") {
-    if (!allow("joinfail:" + ip, 10, 15 * 60000)) {
-      return sendError(res, 429, "Too many failed attempts. Wait a few minutes.");
-    }
+    if (rateLimited(ip)) return sendError(res, 429, "Too many attempts from your address. Wait a minute.");
     return readJson(req).then(function (body) {
-      var code = String(body.code || "").trim().toUpperCase();
+      var code = String(body.code || "").trim().toUpperCase().replace(/[\s-]/g, "");
       var room = db.rooms.filter(function (r) { return r.code === code; })[0];
       if (!room) return sendError(res, 404, "No room with that code. Check the code and try again.");
       if (room.hostId === user.id) return sendJson(res, 200, summary(room, user));
@@ -296,8 +263,6 @@ function handleApi(req, res, url) {
       if (!passwordOk(room, body.password)) {
         return sendError(res, 403, "Wrong room password.");
       }
-      // success — clear the failed-attempt budget for this IP
-      buckets.delete("joinfail:" + ip);
       if (existing) {
         existing.status = "active";
         existing.displayName = user.name;
@@ -313,8 +278,8 @@ function handleApi(req, res, url) {
     }).catch(function (e) { sendError(res, 400, e.message); });
   }
 
-  /* room item */
-  if (parts[1] === "rooms" && parts[2] && parts[2] !== "join") {
+  /* /api/rooms/:id/... */
+  if (parts[1] === "rooms" && parts[2] && /^[a-f0-9-]{10,}$/.test(parts[2])) {
     var room = roomById(parts[2]);
     if (!room) return sendError(res, 404, "That room no longer exists.");
     var isHost = room.hostId === user.id;
@@ -332,11 +297,10 @@ function handleApi(req, res, url) {
       if (!isHost) return sendError(res, 403, "Only the host can delete this room.");
       db.files.filter(function (f) { return f.roomId === room.id; })
         .forEach(function (f) {
-          fs.unlink(path.join(UPLOAD_DIR, f.stored), function () {});
+          fs.unlink(path.join(UPLOAD_DIR, f.stored), function () { /* best effort */ });
         });
       db.files = db.files.filter(function (f) { return f.roomId !== room.id; });
       db.members = db.members.filter(function (m) { return m.roomId !== room.id; });
-      db.messages = db.messages.filter(function (m) { return m.roomId !== room.id; });
       db.rooms = db.rooms.filter(function (r) { return r.id !== room.id; });
       save();
       return sendJson(res, 200, { ok: true });
@@ -349,8 +313,8 @@ function handleApi(req, res, url) {
       }).catch(function (e) { sendError(res, 400, e.message); });
     }
     if (parts[3] === "leave" && method === "POST") {
-      var mine2 = memberOf(room.id, user.id);
-      if (mine2 && mine2.status === "active") { mine2.status = "removed"; save(); }
+      var mineMember = memberOf(room.id, user.id);
+      if (mineMember && mineMember.status === "active") { mineMember.status = "removed"; save(); }
       return sendJson(res, 200, { ok: true });
     }
     if (parts[3] === "members" && parts[4] && method === "POST") {
@@ -367,117 +331,80 @@ function handleApi(req, res, url) {
         sendJson(res, 200, { id: member.id, status: member.status });
       }).catch(function (e) { sendError(res, 400, e.message); });
     }
-    /* chat: send a message */
-    if (parts[3] === "messages" && !parts[4] && method === "POST") {
-      if (!canAccess(room, user)) return sendError(res, 403, "Join the room before chatting.");
-      if (!allow("msg:" + ip, 30, 60000)) return sendError(res, 429, "Too many messages. Wait a minute.");
-      return readJson(req).then(function (body) {
-        var text = String(body.text || "").trim();
-        if (!text) return sendError(res, 400, "Message is empty.");
-        if (text.length > 500) return sendError(res, 400, "Message is over the 500-character limit.");
-        var msg = {
-          id: uid(), seq: ++db.msgSeq, roomId: room.id, userId: user.id,
-          author: user.name, text: text, createdAt: new Date().toISOString()
-        };
-        db.messages.push(msg);
-        // cap per room: trim the oldest messages of THIS room only
-        var roomMsgs = db.messages.filter(function (m) { return m.roomId === room.id; });
-        if (roomMsgs.length > MAX_MESSAGES_PER_ROOM) {
-          var dropIds = roomMsgs.slice(0, roomMsgs.length - MAX_MESSAGES_PER_ROOM)
-            .map(function (m) { return m.id; });
-          db.messages = db.messages.filter(function (m) { return dropIds.indexOf(m.id) < 0; });
-        }
-        save();
-        sendJson(res, 201, msgView(msg, room, user));
-      }).catch(function (e) { sendError(res, 400, e.message); });
-    }
-    /* chat: list (with ?after=seq for polling) */
-    if (parts[3] === "messages" && !parts[4] && method === "GET") {
+
+    /* ---- room chat ---- */
+    if (parts[3] === "messages") {
       if (!canAccess(room, user)) return sendError(res, 403, "You are not in this room.");
-      var after = Number(url.searchParams.get("after")) || 0;
-      var list = db.messages.filter(function (m) {
-        return m.roomId === room.id && m.seq > after;
-      }).sort(function (a, b) { return a.seq - b.seq; });
-      var hasMore = false;
-      if (list.length > 200) { list = list.slice(-200); hasMore = true; }
-      return sendJson(res, 200, {
-        messages: list.map(function (m) { return msgView(m, room, user); }),
-        hasMore: hasMore
-      });
+      if (method === "GET") {
+        var since = url.searchParams.get("since") || "";
+        var msgs = (room.messages || [])
+          .filter(function (m) { return !since || m.ts > since; })
+          .slice(0, 60).map(msgView);
+        return sendJson(res, 200, msgs);
+      }
+      if (method === "POST") {
+        return readJson(req).then(function (body) {
+          var text = String(body.text || "").trim().slice(0, MAX_MSG_LEN);
+          if (!text) return sendError(res, 400, "Empty message.");
+          room.messages = room.messages || [];
+          var m = {
+            id: uid(), userId: user.id, name: user.name, text: text,
+            ts: new Date().toISOString(), host: room.hostId === user.id
+          };
+          room.messages.push(m);
+          if (room.messages.length > MAX_MESSAGES * 2) {
+            room.messages = room.messages.slice(-MAX_MESSAGES);
+          }
+          save();
+          sendJson(res, 201, msgView(m));
+        }).catch(function (e) { sendError(res, 400, e.message); });
+      }
+      if (method === "DELETE") {
+        if (!isHost) return sendError(res, 403, "Only the host can clear this chat.");
+        room.messages = []; save();
+        return sendJson(res, 200, { ok: true });
+      }
     }
-    /* chat: host clears the room's chat */
-    if (parts[3] === "messages" && parts[4] === "clear" && method === "POST") {
-      if (!isHost) return sendError(res, 403, "Only the host can clear the chat.");
-      db.messages = db.messages.filter(function (m) { return m.roomId !== room.id; });
-      save();
-      return sendJson(res, 200, { ok: true });
-    }
+
+    /* ---- uploads ---- */
     if (parts[3] === "files" && method === "POST") {
       if (!canAccess(room, user)) return sendError(res, 403, "Join the room before uploading.");
-      if (!allow("upload:" + ip, 20, 60000)) return sendError(res, 429, "Too many uploads. Wait a minute.");
-      var count = db.files.filter(function (f) { return f.roomId === room.id; }).length;
-      if (count >= MAX_FILES_PER_ROOM) {
-        return sendError(res, 429, "This room reached the limit of " + MAX_FILES_PER_ROOM + " files.");
-      }
       var name = String(url.searchParams.get("name") || "file").slice(0, 200);
       var kind = url.searchParams.get("kind") === "film" ? "film" : "file";
+      var contentType = String(req.headers["content-type"] || "application/octet-stream").slice(0, 300);
       var id = uid();
       var stored = id + ".bin";
       var target = path.join(UPLOAD_DIR, stored);
       var out = fs.createWriteStream(target);
-      var size = 0, tooBig = false, aborted = false, done = false, reqEnded = false;
-      function respond(status, payload) {
-        if (done) return;
-        done = true;
-        sendJson(res, status, payload);
-      }
-      function fail(status, message) {
-        if (done) { return; }
-        done = true;
-        sendError(res, status, message);
-      }
-      // A connection that died mid-upload must not leave a partial file on disk.
-      function discard() {
-        aborted = true;
-        try { out.destroy(); } catch (e) { /* already gone */ }
-        fs.unlink(target, function () {});
-      }
+      var size = 0, tooBig = false, aborted = false;
       req.on("data", function (chunk) {
         size += chunk.length;
-        if (size > MAX_FILE_BYTES) { tooBig = true; discard(); }
+        if (size > MAX_FILE_BYTES) { tooBig = true; req.destroy(); }
       });
-      req.on("end", function () { reqEnded = true; });
-      req.on("aborted", function () { if (!done && !reqEnded) discard(); });
-      req.on("close", function () { if (!done && !reqEnded) discard(); });
-      req.on("error", function () { if (!done && !reqEnded) discard(); });
       req.pipe(out);
       out.on("finish", function () {
-        if (aborted || tooBig || size === 0) {
-          fs.unlink(target, function () {});
-          return fail(tooBig ? 413 : 400,
-            tooBig ? "That file is over the 10 GB per-file limit."
-            : aborted ? "Upload interrupted — nothing was saved."
+        if (tooBig || size === 0) {
+          fs.unlink(target, function () { /* best effort */ });
+          if (aborted) return;
+          return sendError(res, 400, tooBig
+            ? "That file is over the 10 GB per-file limit."
             : "That file is empty (0 bytes).");
         }
         var file = {
           id: id, roomId: room.id, uploaderId: user.id, name: name,
           size: size, kind: kind, stored: stored,
-          contentType: req.headers["content-type"] || "application/octet-stream",
-          createdAt: new Date().toISOString()
+          contentType: contentType, createdAt: new Date().toISOString()
         };
         db.files.push(file); save();
-        respond(201, fileView(file, user));
+        sendJson(res, 201, fileView(file, user));
       });
-      out.on("error", function () {
-        discard();
-        fail(500, "Upload could not be saved.");
-      });
+      out.on("error", function () { sendError(res, 500, "Upload could not be saved."); });
       return;
     }
   }
 
-  /* files item */
-  if (parts[1] === "files" && parts[2]) {
+  /* /api/files/:id — watch / download / delete */
+  if (parts[1] === "files" && parts[2] && /^[a-f0-9-]{10,}$/.test(parts[2])) {
     var file = db.files.filter(function (f) { return f.id === parts[2]; })[0];
     if (!file) return sendError(res, 404, "That file is already gone.");
     var fileRoom = roomById(file.roomId);
@@ -489,7 +416,7 @@ function handleApi(req, res, url) {
       }
       db.files = db.files.filter(function (f) { return f.id !== file.id; });
       save();
-      fs.unlink(path.join(UPLOAD_DIR, file.stored), function () {});
+      fs.unlink(path.join(UPLOAD_DIR, file.stored), function () { /* best effort */ });
       return sendJson(res, 200, { ok: true });
     }
     if (method === "GET" || method === "HEAD") {
@@ -497,8 +424,8 @@ function handleApi(req, res, url) {
         return sendError(res, 403, "You are not in this room.");
       }
       var download = url.searchParams.get("download") === "1";
-      // The toggle is enforced here, not just hidden in the page:
-      // downloads off means the server refuses, for everyone.
+      /* the toggle is enforced HERE, not just hidden in the page:
+         downloads off means the server refuses, for everyone */
       if (download && !fileRoom.downloadsEnabled) {
         return sendError(res, 403, "Downloads are off for this room. The host can turn them on.");
       }
@@ -510,42 +437,36 @@ function handleApi(req, res, url) {
       }
       var filePath = path.join(UPLOAD_DIR, file.stored);
       fs.stat(filePath, function (err, stat) {
-        if (err) return sendError(res, 404, "The stored file is missing.");
-        var headers = Object.assign({}, SECURITY_HEADERS, {
+        if (err || !stat.isFile()) return sendError(res, 404, "The stored file is missing.");
+        var headers = {
           "Content-Type": file.contentType,
           "Accept-Ranges": "bytes",
           "Content-Disposition": (download ? "attachment" : "inline") +
-            "; filename*=UTF-8''" + encodeURIComponent(file.name)
-        });
+            "; filename*=UTF-8''" + encodeURIComponent(file.name),
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer"
+        };
         var range = req.headers.range;
-        var match = range ? /^bytes=(\d*)-(\d*)$/.exec(range) : null;
-        if (match && (match[1] !== "" || match[2] !== "")) {
-          var start, end;
-          if (match[1] === "") {            // suffix range: bytes=-N (last N bytes)
-            var len = parseInt(match[2], 10);
-            if (len <= 0) { match = null; }   // invalid → serve the whole file
-            else { start = Math.max(0, stat.size - len); end = stat.size - 1; }
-          } else {
-            start = parseInt(match[1], 10);
-            end = match[2] === "" ? stat.size - 1 : Math.min(parseInt(match[2], 10), stat.size - 1);
-          }
-          if (match && (start > end || start >= stat.size)) {
-            res.writeHead(416, Object.assign({}, SECURITY_HEADERS,
-              { "Content-Range": "bytes */" + stat.size }));
+        var match = range && range.match(/^bytes=(\d*)-(\d*)$/);
+        if (match) {
+          var start = match[1] ? parseInt(match[1], 10) : 0;
+          var end = match[2] ? parseInt(match[2], 10) : stat.size - 1;
+          if (isNaN(start) || start > end || start >= stat.size) {
+            res.writeHead(416, { "Content-Range": "bytes */" + stat.size });
             return res.end();
           }
-          if (match) {
-            headers["Content-Range"] = "bytes " + start + "-" + end + "/" + stat.size;
-            headers["Content-Length"] = end - start + 1;
-            res.writeHead(206, headers);
-            if (method === "HEAD") return res.end();
-            return fs.createReadStream(filePath, { start: start, end: end }).pipe(res);
-          }
+          end = Math.min(end, stat.size - 1);
+          headers["Content-Range"] = "bytes " + start + "-" + end + "/" + stat.size;
+          headers["Content-Length"] = end - start + 1;
+          res.writeHead(method === "HEAD" ? 200 : 206, headers);
+          if (method === "HEAD") return res.end();
+          fs.createReadStream(filePath, { start: start, end: end }).pipe(res);
+        } else {
+          headers["Content-Length"] = stat.size;
+          res.writeHead(200, headers);
+          if (method === "HEAD") return res.end();
+          fs.createReadStream(filePath).pipe(res);
         }
-        headers["Content-Length"] = stat.size;
-        res.writeHead(200, headers);
-        if (method === "HEAD") return res.end();
-        fs.createReadStream(filePath).pipe(res);
       });
       return;
     }
@@ -554,80 +475,98 @@ function handleApi(req, res, url) {
   sendError(res, 404, "Not found.");
 }
 
-/* ---------- static site ---------- */
-var STATIC = {
-  "/": ["index.html", "text/html; charset=utf-8", "no-cache"],
-  "/index.html": ["index.html", "text/html; charset=utf-8", "no-cache"],
-  "/styles.css": ["styles.css", "text/css; charset=utf-8", "no-cache"],
-  "/app.js": ["app.js", "text/javascript; charset=utf-8", "no-cache"],
-  "/sw.js": ["sw.js", "text/javascript; charset=utf-8", "no-cache"],
-  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json", "no-cache"]
+/* ============================================================ static site */
+var MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
+  ".woff2": "font/woff2"
 };
-var ICON_TYPES = { ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon" };
-var NOT_FOUND_PAGE =
-  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
-  "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-  "<title>Ewishare — not found</title></head>" +
-  "<body style=\"font-family:system-ui;background:#070b16;color:#eef2ff;text-align:center;padding:60px 20px\">" +
-  "<h1>404</h1><p>That page does not exist.</p>" +
-  "<p><a href=\"/\" style=\"color:#22d3ee\">Back to Ewishare</a></p></body></html>";
+var NO_CACHE = [".html", ".webmanifest", ".js", ".css", ".json"];
 
 function serveStatic(req, res, url) {
-  var entry = STATIC[url.pathname];
-  function deliver(file, mime, cache) {
-    fs.readFile(path.join(ROOT, file), function (err, data) {
-      if (err) {
-        res.writeHead(500, Object.assign({}, SECURITY_HEADERS, { "Content-Type": "text/plain" }));
-        return res.end("Missing " + file);
-      }
-      var headers = Object.assign({}, SECURITY_HEADERS, {
-        "Content-Type": mime,
-        "Content-Length": data.length,
-        "Cache-Control": cache
-      });
-      res.writeHead(200, headers);
-      if (req.method === "HEAD") return res.end();
-      res.end(data);
+  var raw = decodeURIComponent(url.pathname);
+  if (raw.indexOf("\0") !== -1 || /\/\.\.|(^|\/)\./.test(raw)) {
+    return sendError(res, 403, "Forbidden path.");
+  }
+  var clean = path.normalize(raw).replace(/^([/\\])+/, "");
+  var full = path.join(ROOT, clean);
+  /* path traversal guard: nothing outside ROOT, nothing from data/ */
+  if (!full.startsWith(ROOT + path.sep) && full !== ROOT) {
+    return sendError(res, 403, "Forbidden path.");
+  }
+  if (full.indexOf(path.join(ROOT, "data")) === 0) {
+    return sendError(res, 403, "Forbidden path.");
+  }
+  fs.stat(full, function (err, st) {
+    if (err || !st.isFile()) return send404(req, res);
+    var ext = path.extname(full).toLowerCase();
+    var type = MIME[ext] || "application/octet-stream";
+    var cache = NO_CACHE.indexOf(ext) > -1 ? "no-cache, must-revalidate" : "public, max-age=3600";
+    res.writeHead(200, {
+      "Content-Type": type,
+      "Content-Length": st.size,
+      "Cache-Control": cache,
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY"
     });
-  }
-  if (entry) return deliver(entry[0], entry[1], entry[2]);
-
-  if (url.pathname.indexOf("/icons/") === 0) {
-    var base = path.basename(url.pathname); // strips any traversal
-    var ext = path.extname(base).toLowerCase();
-    var mime = ICON_TYPES[ext];
-    if (!mime || /[.\/]/.test(base.slice(0, -ext.length))) {
-      res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
-      return res.end(NOT_FOUND_PAGE);
-    }
-    return deliver("icons/" + base, mime, "public, max-age=604800");
-  }
-
+    if (req.method === "HEAD") return res.end();
+    fs.createReadStream(full).pipe(res);
+  });
+}
+function send404(req, res) {
   res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
-  res.end(NOT_FOUND_PAGE);
+  res.end("<!doctype html><meta charset=utf-8><title>404</title>" +
+    "<body style='font-family:system-ui;background:#070b16;color:#eef2ff;display:grid;place-items:center;min-height:100vh;margin:0'>" +
+    "<div style='text-align:center'><h1 style='font-size:42px;margin:0'>404</h1>" +
+    "<p style='color:#9aa7c7'>That page is not on this eWiShare server.</p>" +
+    "<a href='/' style='color:#22d3ee'>Back to eWiShare</a></div></body>");
 }
 
+/* ============================================================ server */
 var server = http.createServer(function (req, res) {
   var url;
   try { url = new URL(req.url, "http://localhost"); }
   catch (e) { return sendError(res, 400, "Bad request."); }
 
-  if (url.pathname.indexOf("/api/") === 0) {
-    try { return handleApi(req, res, url); }
-    catch (e) { return sendError(res, 500, "Server error."); }
+  if (url.pathname === "/" || url.pathname === "/index.html") {
+    return serveStatic(req, res, new URL("/index.html", "http://localhost"));
   }
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    res.writeHead(405, Object.assign({}, SECURITY_HEADERS, { "Allow": "GET, HEAD" }));
-    return res.end("Method not allowed.");
-  }
-  serveStatic(req, res, url);
+  if (url.pathname.indexOf("/api/") === 0) return handleApi(req, res, url);
+  return serveStatic(req, res, url);
 });
 
-server.listen(PORT, function () {
-  console.log("Ewishare is running at http://localhost:" + server.address().port);
-  console.log("Data folder: " + DATA_DIR);
+server.listen(PORT, "0.0.0.0", function () {
+  var port = server.address().port;
+  console.log("==========================================================");
+  console.log("  eWiShare is running — YOUR DEVICE IS THE SERVER");
+  console.log("==========================================================");
+  console.log("  On this device:        http://localhost:" + port);
+  var nets = os.networkInterfaces();
+  Object.keys(nets).forEach(function (name) {
+    (nets[name] || []).forEach(function (ni) {
+      if (ni.family === "IPv4" && !ni.internal) {
+        console.log("  On your network:       http://" + ni.address + ":" + port);
+      }
+    });
+  });
+  console.log("  Data folder:           " + DATA_DIR);
+  console.log("  Give people the room code — they join at the network");
+  console.log("  address above, from any phone, computer or country.");
+  console.log("  Stop with Ctrl+C. Keep the data folder to keep rooms.");
+  console.log("==========================================================");
 });
-server.on("error", function (err) {
-  console.error("Server error:", err.message);
-  process.exit(1);
+
+process.on("SIGINT", function () {
+  console.log("\neWiShare stopped.");
+  process.exit(0);
 });
