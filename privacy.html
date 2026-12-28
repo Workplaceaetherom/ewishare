@@ -5,148 +5,62 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Privacy Policy — eWiShare</title>
 <meta name="theme-color" content="#070b16">
-<meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'">
-<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
-<link rel="icon" href="icons/favicon.ico" sizes="48x48">
-<link rel="stylesheet" href="styles.css">
-<style>
-  .back-btn { position: sticky; top: 14px; z-index: 5; }
-  .ln { font-family: ui-monospace, monospace; color: var(--accent); font-size: 12.5px; }
-  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13.5px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line-soft); color: var(--dim); }
-  th { color: var(--text); font-size: 12.5px; letter-spacing: .03em; }
-</style>
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/styles.css">
 </head>
-<body>
-<div class="bg" aria-hidden="true">
-  <div class="blob blob-1"></div><div class="blob blob-2"></div><div class="blob blob-3"></div>
-</div>
-<div class="grain" aria-hidden="true"></div>
+<body class="legal">
+<div class="blob b1"></div><div class="blob b2"></div>
 
-<div class="legal-wrap">
-  <div class="legal-top">
-    <a class="ghost" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>Back to eWiShare</a>
-    <span class="pill"><span class="dot ok"></span>Legal</span>
-  </div>
+<header class="legalbar glass">
+  <a href="index.html"><svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>Back to app</a>
+</header>
 
-  <div class="glass legal-card">
-    <h1>Privacy Policy</h1>
-    <p class="meta">Last updated: December 28, 2026 · Version 2.0</p>
+<main class="doc">
+  <h1>Privacy Policy</h1>
+  <p class="stamp">eWiShare · No-accounts, no-servers privacy · Last updated: December 2026</p>
 
-    <p class="sub" style="margin-top:18px">This policy explains, honestly and without
-    marketing, exactly what data exists in eWiShare and where it lives. eWiShare has no
-    company behind it collecting your data — but a <strong>host</strong> runs each instance, and you
-    should know what the host's server can see. No smoke screens.</p>
+  <h2>1 · The short version</h2>
+  <p><strong>We collect nothing, because there is no "we" server to collect it.</strong> eWiShare has no accounts, no sign-up, no backend, and no database. Your data lives on your device and goes directly to the people you choose.</p>
 
-    <h2><span class="ln">1.</span> The one-line version</h2>
-    <p><strong>eWiShare-the-software collects nothing</strong> — no analytics, no trackers, no
-    advertising, no telemetry, no third-party scripts. All rooms, chat, files and films live
-    either in your own browser (local mode) or on <strong>the host's own server</strong>
-    (server mode). The host of your instance is the data controller for what their server
-    holds.</p>
+  <h2>2 · What we never have</h2>
+  <ul>
+    <li>No names, emails, phone numbers, or identifiers of any kind.</li>
+    <li>No messages, no files, no keys, no logs, no history.</li>
+    <li>No analytics, no tracking pixels, no cookies, no advertising IDs, no fingerprinting.</li>
+    <li>No purchase, payment, or financial data.</li>
+  </ul>
 
-    <h2><span class="ln">2.</span> What never exists anywhere</h2>
-    <ul>
-      <li>No account registration, no email address, no phone number, no IP-based profiling.</li>
-      <li>No analytics or measurement of any kind — there is literally no code path that
-      reports usage to anyone.</li>
-      <li>No advertising, no trackers, no cookies from third parties, no CDN scripts —
-      the app loads zero external resources (the network panel proves it).</li>
-      <li>No central servers of ours — the software is a static site plus a Node program
-      that you or your host runs.</li>
-    </ul>
+  <h2>3 · What stays on your device</h2>
+  <ul>
+    <li>Your display name and settings — in your browser's localStorage.</li>
+    <li>Chat history and received files — in memory (a page refresh clears them).</li>
+    <li>The app files themselves — cached by your browser for offline use (PWA).</li>
+  </ul>
+  <p>Use Settings → Reset app to wipe all of it instantly.</p>
 
-    <h2><span class="ln">3.</span> What lives on your own device</h2>
-    <table>
-      <tr><th>Item</th><th>Where</th><th>What it is</th><th>How to remove</th></tr>
-      <tr><td>Your display name</td><td><code class="mono">localStorage</code></td><td>the name you type (plain text)</td><td>Sign-out button, or clear site data</td></tr>
-      <tr><td>Age &amp; terms consent</td><td><code class="mono">localStorage</code></td><td>a yes/no record with a timestamp</td><td>clear site data</td></tr>
-      <tr><td>Local-mode rooms</td><td>memory only</td><td>lost when the tab closes, by design</td><td>close the tab</td></tr>
-      <tr><td>Received files cache</td><td>browser cache</td><td>normal browser caching</td><td>clear site data</td></tr>
-    </table>
-    <p>In <strong>local mode</strong> (static hosting, e.g. GitHub Pages) that is everything —
-    no room you create ever leaves your device, which is exactly why other people cannot
-    join it there.</p>
+  <h2>4 · What other people can see</h2>
+  <p>Whoever you connect with can see your display name, whatever you send, and — as with any WebRTC connection — your device's network IP address during the session. Other participants are strangers; we cannot control or vet them.</p>
 
-    <h2><span class="ln">4.</span> What lives on the host's server (server mode)</h2>
-    <p>When a host runs <code class="mono">node server.js</code>, their instance stores, in a
-    <code class="mono">data/</code> folder on <em>the host's</em> disk:</p>
-    <table>
-      <tr><th>Data</th><th>Stored as</th><th>Notes</th></tr>
-      <tr><td>Your name + session token</td><td><code class="mono">db.json</code></td><td>token is random; password never set, no email</td></tr>
-      <tr><td>Room names, codes, member lists</td><td><code class="mono">db.json</code></td><td>visible to the host only</td></tr>
-      <tr><td>Room passwords</td><td><code class="mono">db.json</code></td><td>stored ONLY as salted scrypt hashes, never plain text</td></tr>
-      <tr><td>Chat messages</td><td><code class="mono">db.json</code></td><td>plain text; host can clear the room chat</td></tr>
-      <tr><td>Files &amp; films</td><td><code class="mono">data/uploads/</code></td><td>host can delete; deleting the room deletes them</td></tr>
-      <tr><td>Access logs</td><td>none by default</td><td>the software itself writes no request log; the OS or host's tooling may</td></tr>
-    </table>
-    <p><strong>Honest limits:</strong> the server operator can technically see usernames, message
-    text, files and films that their instance handles, exactly like the operator of any
-    server can. If you are a guest, treat the host like you would treat any website
-    operator: the host is the data controller for their instance under your local data
-    protection law, and guests' GDPR-style rights (access, deletion) should be addressed
-    to the host at <strong>[OPERATOR_CONTACT_EMAIL]</strong>. Hosts: tell your guests what you keep;
-    keep it minimal; delete rooms you no longer need.</p>
+  <h2>5 · How connections are established</h2>
+  <ul>
+    <li>Invite codes are exchanged however you like (any chat app). They contain a WebRTC session descriptor and the room key. Anyone who gets the code can join — share it only with people you trust.</li>
+    <li>Messages and files are encrypted with AES-256-GCM and travel directly between devices (WebRTC data channels, DTLS transport). They never touch a server, because we have none.</li>
+    <li>Standard public STUN servers see a moment of connection metadata (IP/port) to open the direct path — this is how WebRTC works for everyone. STUN keeps no content and we have no relationship with it.</li>
+  </ul>
 
-    <h2><span class="ln">5.</span> Children</h2>
-    <p>eWiShare is not for children: the entry gate requires 13+, or the higher local
-    digital-consent age (16 across much of the EEA and the UK). The age record is kept
-    locally on the user's own device only — the server never stores or processes age data
-    or any personal data of a child. If a host learns a child is using their instance,
-    they should remove them and, where the law requires, handle it accordingly.</p>
+  <h2>6 · If you host a room</h2>
+  <p>Your device relays other participants' (encrypted) traffic while the room is open. That traffic passes through your device and counts against your bandwidth. You can close the room at any moment.</p>
 
-    <h2><span class="ln">6.</span> Security measures (and their honest limits)</h2>
-    <ul>
-      <li>Room passwords: salted scrypt hashes, constant-time comparison.</li>
-      <li>Sessions: random 256-bit tokens in HttpOnly, SameSite=Lax cookies — not readable
-      by scripts, never shared cross-site.</li>
-      <li>Brute-force guard: session/join attempts are rate-limited per address.</li>
-      <li>Files: served with the room's permission checks and the host's download toggle
-      enforced server-side; path traversal is blocked; data folder is never web-served.</li>
-      <li>Client: strict Content-Security-Policy (no external code can execute), no
-      third-party requests, all text is escaped before rendering.</li>
-      <li><strong>Limits, stated plainly:</strong> chat and uploads are not end-to-end encrypted —
-      the host's server reads and stores them, like any self-hosted service. Serve your
-      instance over localhost or HTTPS; over plain HTTP on a LAN, traffic inside that
-      network can in principle be observed by others on the same network. There is no
-      built-in HTTPS in this version — that is a fact, not a feature.</li>
-    </ul>
+  <h2>7 · Children</h2>
+  <p>eWiShare is not directed to children under the minimum age in their country. See the <a href="age.html" style="color:var(--acc)">Age Policy</a>.</p>
 
-    <h2><span class="ln">7.</span> Your rights</h2>
-    <p>Where GDPR or similar law applies to you: you may request access to, or deletion
-    of, the personal data an instance holds about you — contact that instance's operator
-    at <strong>[OPERATOR_CONTACT_EMAIL]</strong>; operators should comply promptly. Independently of any
-    request: hosts can delete rooms (which deletes files) and clear chats; users can
-    leave rooms and wipe their own device data at any time with the in-app reset button
-    or by clearing site data. There is nothing more to request from the software itself,
-    because the software itself holds nothing.</p>
+  <h2>8 · Your rights (GDPR / CCPA / similar)</h2>
+  <p>Because we collect no personal data, there is nothing for us to access, export, correct, or delete. Your data is on your device and with your peers — the controllers of any content are the users themselves, not us. If a law still obliges you to have a data request channel, use the contact below (the operator distributing this build is responsible for their deployment).</p>
 
-    <h2><span class="ln">8.</span> Transfers</h2>
-    <p>There is no central or cross-border transfer by the software. Where people share,
-    data moves directly between the guest and the host's instance over the host's own
-    network — often the same room, sometimes another country. That is a fact of how
-    self-hosting works; the host remains the controller.</p>
+  <h2>9 · Changes</h2>
+  <p>Updated versions of this policy ship with newer builds of the software.</p>
 
-    <h2><span class="ln">9.</span> Retention</h2>
-    <p>Hosts control retention: room deletion removes the room's files immediately; chat
-    clearing removes messages; guests leaving only changes a status flag. On the user's
-    own device everything resets on clearing site data. The software has no hidden
-    retention mechanism — nothing is kept anywhere else.</p>
-
-    <h2><span class="ln">10.</span> Changes</h2>
-    <p>Operators may update this policy for their instance; the "Last updated" line should
-    change with it. Material changes should re-trigger the age gate consent. Continued
-    use after a change means acceptance.</p>
-
-    <h2><span class="ln">11.</span> Contact</h2>
-    <p>For an instance: its operator at <strong>[OPERATOR_CONTACT_EMAIL]</strong>. For the software:
-    the repository of the copy you received. Bracketed fields are for the operator to fill —
-    this is a serious template, not legal advice.</p>
-
-    <p class="meta" style="margin-top:26px">eWiShare 2.0 · Privacy Policy template ·
-    Fill the bracketed fields before relying on it · Not legal advice.</p>
-  </div>
-</div>
+  <p class="stamp" style="margin-top:24px">Contact / privacy notices: <span class="ph">[CONTACT EMAIL — replace before publishing]</span></p>
+</main>
 </body>
 </html>
