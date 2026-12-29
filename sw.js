@@ -1,5 +1,5 @@
 /* eWiShare service worker — offline app shell */
-const CACHE = 'ewishare-v8';
+const CACHE = 'ewishare-v9';
 const SHELL = [
   './',
   './index.html',

@@ -30,6 +30,20 @@
   }
   async function importB64(s) { return importKey(ub64(s)); }
 
+  /* lock phrase: PBKDF2-SHA256 (150k iters) -> 256-bit AES key.
+     The invite carries only the random salt; without the phrase the
+     code alone can never reconstruct the key. */
+  async function deriveKey(saltB64, phrase) {
+    if (typeof phrase !== 'string' || !phrase) throw new Error('empty phrase');
+    const salt = ub64(saltB64);
+    const bm = await crypto.subtle.importKey('raw', TE.encode(phrase), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: salt instanceof Uint8Array ? salt : new Uint8Array(salt), iterations: 150000, hash: 'SHA-256' }, bm, 256);
+    const raw = new Uint8Array(bits);
+    return { raw, key: await importKey(raw), b64: b64(raw), saltB64 };
+  }
+  function randomSalt() { return b64(crypto.getRandomValues(new Uint8Array(16))); }
+
   /* encrypt a string -> {iv, ct} both base64 */
   async function encStr(key, str) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -57,5 +71,5 @@
   }
 
   g.EW = g.EW || {};
-  g.EW.crypto = { b64, ub64, newSession, importB64, importKey, encStr, decStr, encChunk, decChunk };
+  g.EW.crypto = { b64, ub64, newSession, importB64, importKey, encStr, decStr, encChunk, decChunk, deriveKey, randomSalt };
 })(typeof window !== 'undefined' ? window : globalThis);

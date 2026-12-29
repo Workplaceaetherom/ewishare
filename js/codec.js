@@ -40,8 +40,13 @@
 
   async function decode(code) {
     if (typeof code !== 'string') throw new Error('bad code');
-    const parts = code.trim().split('.');
-    if (parts.length !== 2 || !/^EWSH[01]$/.test(parts[0])) throw new Error('bad code');
+    /* messengers wrap long codes with newlines / spaces — strip all whitespace */
+    const clean = code.replace(/\s+/g, '');
+    const parts = clean.split('.');
+    if (parts.length !== 2 || !/^EWSH[01]$/.test(parts[0])) {
+      if (!/^EWSH[01]/.test(clean)) throw new Error('not an eWiShare code');
+      throw new Error('code looks damaged or truncated — copy the whole code');
+    }
     const bytes = fromB64url(parts[1]);
     const raw = parts[0] === 'EWSH1'
       ? await pipe(bytes, new DecompressionStream('deflate-raw'))

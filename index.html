@@ -8,11 +8,13 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="eWiShare - encrypted peer-to-peer messenger and file sharing. Your device is the server.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
 <title>eWiShare · P2P encrypted sharing</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="css/styles.css?v=7">
+<link rel="stylesheet" href="css/styles.css?v=8">
 </head>
 <body class="app-shell">
 
@@ -38,6 +40,11 @@
 
         <!-- role select -->
         <div id="roleSelect" class="stack">
+          <div class="glass card pass-card">
+            <b class="card-title">Lock phrase <span class="dim small">· optional</span></b>
+            <input id="passInput" class="input" type="password" maxlength="64" placeholder="extra key known only to your group" autocomplete="off">
+            <p class="code-hint">if set, the invite code alone can never decrypt your data</p>
+          </div>
           <button class="big-choice glass" id="btnHost" type="button">
             <span class="icon-box big"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="6" rx="2"/><rect x="3" y="13.5" width="18" height="6" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></svg></span>
             <span class="big-choice-t"><b>Be the Server</b><span>your device hosts · others join you</span></span>
@@ -93,6 +100,7 @@
             <div class="step-tag">1</div>
             <b class="card-title">Paste the host invite</b>
             <textarea class="mono input" id="inviteIn" rows="4" placeholder="EWSH…" spellcheck="false" autocapitalize="off"></textarea>
+            <input id="passIn2" class="input" type="password" maxlength="64" placeholder="host's lock phrase (if they set one)" autocomplete="off">
             <div class="btn-row">
               <button class="btn btn-primary" id="btnJoin2" type="button">Join</button>
               <button class="btn" id="btnScanInvite" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="i"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/></svg>Scan</button>
@@ -190,10 +198,12 @@
     <section class="view" id="view-about">
       <div class="view-scroll">
         <div class="glass card">
-          <b class="card-title">eWiShare 2.0</b>
+          <b class="card-title">eWiShare 2.1</b>
           <ul class="mini-list">
             <li>device-to-device only · no server holds anything</li>
             <li>AES-256-GCM end-to-end encryption on every message and byte</li>
+            <li>big-file engine — films and archives of 10 GB+</li>
+            <li>optional lock phrase — the invite code alone can't decrypt</li>
             <li>installable PWA · works offline after first load</li>
           </ul>
         </div>
@@ -233,9 +243,9 @@
 <pre id="selftest-results" class="mono selftest hidden"></pre>
 
 <script src="js/vendor/qrcode.js"></script>
-<script src="js/crypto.js?v=7"></script>
-<script src="js/codec.js?v=7"></script>
-<script src="js/peer.js?v=7"></script>
-<script src="js/app.js?v=7"></script>
+<script src="js/crypto.js?v=8"></script>
+<script src="js/codec.js?v=8"></script>
+<script src="js/peer.js?v=8"></script>
+<script src="js/app.js?v=8"></script>
 </body>
 </html>
