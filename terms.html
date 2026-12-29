@@ -1,69 +1,52 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Terms &amp; Conditions — eWiShare</title>
-<meta name="theme-color" content="#070b16">
-<link rel="icon" type="image/png" href="icons/icon-192.png">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms · eWiShare</title>
 <link rel="stylesheet" href="css/styles.css">
+<style>
+body{ padding:0; }
+.legal-bar{ position:sticky; top:0; z-index:5; height:58px; display:flex; align-items:center; gap:12px; padding:0 14px; background:rgba(10,15,28,.8); backdrop-filter:blur(18px); border-bottom:1px solid var(--stroke); }
+.legal-bar a{ display:inline-flex; align-items:center; height:40px; padding:0 14px; border-radius:12px; background:var(--glass2); border:1px solid var(--stroke2); color:var(--txt); text-decoration:none; font-size:13.5px; font-weight:600; }
+.legal-bar b{ font-size:15px; }
+.legal{ max-width:760px; margin:0 auto; padding:18px 16px 40px; display:flex; flex-direction:column; gap:12px; }
+.legal h1{ font-size:22px; }
+.legal h2{ font-size:15.5px; margin-top:8px; }
+.legal p, .legal li{ font-size:14px; color:#c6d1e6; }
+.legal ul{ padding-left:20px; display:flex; flex-direction:column; gap:6px; }
+.legal .stamp{ font-size:11.5px; color:var(--dim); }
+</style>
 </head>
-<body class="legal">
-<div class="blob b1"></div><div class="blob b2"></div>
+<body>
+<div class="legal-bar"><a href="index.html">← Back</a><b>Terms of Service</b></div>
+<div class="legal">
+  <h1>Terms of Service</h1>
+  <p class="stamp">Last updated: December 2026 · applies globally wherever you use eWiShare</p>
 
-<header class="legalbar glass">
-  <a href="index.html"><svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>Back to app</a>
-</header>
+  <div class="glass card"><h2>1. What eWiShare is</h2>
+  <p>eWiShare is free software that lets devices talk to each other directly (peer-to-peer) and encrypted. It is not an online service: there is no eWiShare account, no eWiShare server storing your messages, and no eWiShare staff with access to your data.</p></div>
 
-<main class="doc">
-  <h1>Terms &amp; Conditions</h1>
-  <p class="stamp">eWiShare · Platform-only terms · Last updated: December 2026</p>
+  <div class="glass card"><h2>2. You are fully responsible</h2>
+  <p>eWiShare is only a neutral tool — a platform. Everything that is sent, received, hosted, stored or shared through it is 100% the responsibility of the users who do it. We do not create, control, monitor, verify, endorse or take responsibility for any content, file, message, link or activity of any user.</p>
+  <p>If you act as a host, you alone decide whom you link to your device. If you act as a guest, you alone decide whose invite you accept.</p></div>
 
-  <h2>1 · Acceptance</h2>
-  <p>By opening or using eWiShare (the "software") you accept these Terms in full. If you do not accept them, close and delete the software.</p>
+  <div class="glass card"><h2>3. No warranty, no liability</h2>
+  <p>The software is provided "as is" and "as available", with no warranties of any kind. To the maximum extent permitted by law, we are not liable for any damages, data loss, lost profits, or harm arising from your use of the software or from other users' actions, content or files. Links are direct device-to-device and can fail for network reasons beyond anyone's control.</p></div>
 
-  <h2>2 · eWiShare is a platform only — nothing else</h2>
+  <div class="glass card"><h2>4. Prohibited use</h2>
   <ul>
-    <li>eWiShare is <strong>software that connects devices directly (peer-to-peer)</strong>. It is a tool, a "platform".</li>
-    <li>We do <strong>not</strong> host, store, forward, transmit, read, moderate, or control any message, file, or other content. Content moves directly between users' own devices and exists only there.</li>
-    <li>We have <strong>no access</strong> to any room, message, file, or key. We cannot produce, decrypt, delete, or restore anything.</li>
-    <li>A user who taps "Host" runs the connection hub <strong>on their own device, at their own cost and risk</strong>. That user — not us — is the operator of that session.</li>
+    <li>anything illegal under the law that applies to you, including copyright infringement, harassment, threats, fraud or distribution of malware</li>
+    <li>sexual content involving minors — never, anywhere</li>
+    <li>terrorism, violence, or incitement to harm</li>
   </ul>
+  <p>You alone answer for violations. Where legally required, authorities must be addressed to the user who performed the act — eWiShare cannot hand over data it never had.</p></div>
 
-  <h2>3 · You are fully responsible</h2>
-  <p><strong>You are solely responsible for all content you share and for everything you do with this software.</strong> You agree to comply with every law that applies to you — local, national, and international. You are solely responsible for obtaining rights for any content you transmit. You indemnify and hold the software's authors harmless from any claim arising from your use or your content.</p>
+  <div class="glass card"><h2>5. Others' rights</h2>
+  <p>If your rights (such as copyright) were infringed by a user, take it up with that user and with the platform they used to distribute (their host). eWiShare software itself distributes nothing and hosts nothing.</p></div>
 
-  <h2>4 · No moderation is possible</h2>
-  <p>Peer-to-peer traffic is end-to-end encrypted and never passes through any server we control. We cannot and do not moderate, screen, filter, log, or supervise any user content, by design.</p>
-
-  <h2>5 · Acceptable use</h2>
-  <p>You must NOT use eWiShare to: share unlawful material; infringe copyrights, trademarks, or secrets; harass, threaten, defame, or stalk anyone; distribute malware; access or share private data without consent; or violate any law. <strong>Every such act is yours alone.</strong></p>
-
-  <h2>6 · Third-party network components</h2>
-  <p>Connections use standard WebRTC STUN helpers (e.g. public STUN endpoints) for NAT traversal. They relay connection metadata (IP/port) momentarily and store no content. Standard browser APIs (Web Crypto, Service Worker) are also used. We are not responsible for those third-party systems.</p>
-
-  <h2>7 · No warranty</h2>
-  <p>The software is provided <strong>"AS IS" and "AS AVAILABLE"</strong>, without warranty of any kind — express or implied — including fitness for a particular purpose, uninterrupted connectivity, or absolute security. Peer-to-peer connections can fail; keep your own backups of anything important.</p>
-
-  <h2>8 · Limitation of liability</h2>
-  <p>To the maximum extent permitted by applicable law, we are <strong>not liable for any damages whatsoever</strong> (direct, indirect, incidental, consequential, or punitive) arising from or related to your use of, or inability to use, this software, including data or content of any kind. Our total aggregate liability shall not exceed USD 1. Nothing in these Terms excludes rights that mandatory consumer law in your country guarantees to you; where such law forbids a limitation, it does not apply.</p>
-
-  <h2>9 · Other users are strangers</h2>
-  <p>You connect with people at your own risk. We do not verify any user's identity, age, or intentions. Whatever you send, the receiving person can see, copy, and keep.</p>
-
-  <h2>10 · Termination</h2>
-  <p>Stop using the software at any time by closing it and deleting your copy. We may stop distributing the software at any time, without notice, without affecting these Terms' application to your past use.</p>
-
-  <h2>11 · Changes to these Terms</h2>
-  <p>Updated versions ship with newer versions of the software. Continuing to use an updated build means you accept the updated Terms.</p>
-
-  <h2>12 · Governing law</h2>
-  <p>Your use of this software is governed by the laws of your own country and locality. Since we operate no service and hold no user data, no single jurisdiction is designated. Where mandatory local consumer law applies to you, it prevails over these Terms to the extent required.</p>
-
-  <h2>13 · Entire agreement</h2>
-  <p>These Terms, together with the <a href="privacy.html" style="color:var(--acc)">Privacy Policy</a> and <a href="age.html" style="color:var(--acc)">Age Policy</a>, are the entire agreement between you and the software's authors regarding eWiShare.</p>
-
-  <p class="stamp" style="margin-top:24px">Contact / legal notices: <span class="ph">[CONTACT EMAIL — replace before publishing]</span></p>
-</main>
+  <div class="glass card"><h2>6. Changes</h2>
+  <p>These terms may be updated with new app versions. Continuing to use the app after an update means you accept the current terms.</p></div>
+</div>
 </body>
 </html>
