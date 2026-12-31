@@ -1,75 +1,133 @@
-/* eWiShare — AES-256-GCM end-to-end encryption (Web Crypto) */
-(function (g) {
-  'use strict';
-  const TE = new TextEncoder();
-  const TD = new TextDecoder();
+/* eWiShare — crypto.js
+   AES-256-GCM framing with strictly monotonic per-direction counters.
+   Wire frame: [1B magic 'M'|'B'][4B len BE][12B iv = dir|000|counter BE64][ciphertext+GCM tag]
+   AAD binds the magic byte; the counter makes every IV unique across a whole 10GB+ transfer
+   and gives replay protection on the ordered channel. */
 
-  function b64(u8) {
-    let s = '';
-    const c = u8, n = Math.min(c.length, 0x8000);
-    for (let i = 0; i < c.length; i += 0x8000) {
-      s += String.fromCharCode.apply(null, c.subarray(i, i + 0x8000));
-    }
-    return btoa(s);
-  }
-  function ub64(s) {
-    const bin = atob(s);
-    const u = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-    return u;
-  }
+export const DIR_HOST = 1;
+export const DIR_GUEST = 2;
+export const MAGIC_META = 0x4d; // 'M' — encrypted JSON control messages
+export const MAGIC_BULK = 0x42; // 'B' — encrypted binary chunk
+export const MAX_META_PLAIN = 200 * 1024;
+export const MAX_BULK_PLAIN = 512 * 1024 + 64;
+export const PBKDF2_ITERS = 250000;
 
-  async function importKey(raw) {
-    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  }
+const enc = new TextEncoder();
+const dec = new TextDecoder();
 
-  /* new random session key; returns {raw, key, b64} */
-  async function newSession() {
-    const raw = crypto.getRandomValues(new Uint8Array(32));
-    return { raw, key: await importKey(raw), b64: b64(raw) };
+/* ---------- base64url helpers ---------- */
+export function u8ToB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 32768) {
+    s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + 32768, u8.length)));
   }
-  async function importB64(s) { return importKey(ub64(s)); }
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+export function b64ToU8(b64) {
+  b64 = b64.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
 
-  /* lock phrase: PBKDF2-SHA256 (150k iters) -> 256-bit AES key.
-     The invite carries only the random salt; without the phrase the
-     code alone can never reconstruct the key. */
-  async function deriveKey(saltB64, phrase) {
-    if (typeof phrase !== 'string' || !phrase) throw new Error('empty phrase');
-    const salt = ub64(saltB64);
-    const bm = await crypto.subtle.importKey('raw', TE.encode(phrase), 'PBKDF2', false, ['deriveBits']);
-    const bits = await crypto.subtle.deriveBits(
-      { name: 'PBKDF2', salt: salt instanceof Uint8Array ? salt : new Uint8Array(salt), iterations: 150000, hash: 'SHA-256' }, bm, 256);
-    const raw = new Uint8Array(bits);
-    return { raw, key: await importKey(raw), b64: b64(raw), saltB64 };
-  }
-  function randomSalt() { return b64(crypto.getRandomValues(new Uint8Array(16))); }
+/* ---------- key derivation ---------- */
+export function randomBytes(n) { const u = new Uint8Array(n); crypto.getRandomValues(u); return u; }
+export function makePairCode() { // 8 chars, unambiguous set
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const r = randomBytes(8);
+  let s = '';
+  for (let i = 0; i < 8; i++) s += A[r[i] % A.length];
+  return s;
+}
+export async function deriveKey(code, saltB64) {
+  const salt = b64ToU8(saltB64);
+  const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERS, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
 
-  /* encrypt a string -> {iv, ct} both base64 */
-  async function encStr(key, str) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, TE.encode(str));
-    return { iv: b64(iv), ct: b64(new Uint8Array(ct)) };
-  }
-  async function decStr(key, ivB64, ctB64) {
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ub64(ivB64) }, key, ub64(ctB64));
-    return TD.decode(pt);
-  }
+/* ---------- IV: dir byte + 3 zero + 8-byte BE counter ---------- */
+function writeIV(iv, dir, counter) {
+  iv[0] = dir; iv[1] = 0; iv[2] = 0; iv[3] = 0;
+  let c = BigInt(counter);
+  for (let i = 11; i >= 4; i--) { iv[i] = Number(c & 0xffn); c >>= 8n; }
+}
+function readCounter(iv) {
+  let c = 0n;
+  for (let i = 4; i < 12; i++) c = (c << 8n) | BigInt(iv[i]);
+  return Number(c);
+}
 
-  /* encrypt raw bytes -> single frame: iv(12) || ciphertext */
-  async function encChunk(key, u8) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, u8));
-    const out = new Uint8Array(12 + ct.length);
-    out.set(iv, 0); out.set(ct, 12);
-    return out;
-  }
-  async function decChunk(key, frame) {
-    const iv = frame.subarray(0, 12);
-    const ct = frame.subarray(12);
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
-    return new Uint8Array(pt);
-  }
+/* ---------- seal / open ---------- */
+export async function sealFrame(key, dir, counter, magic, plainU8) {
+  const cap = magic === MAGIC_META ? MAX_META_PLAIN : MAX_BULK_PLAIN;
+  if (plainU8.length === 0 || plainU8.length > cap) throw new Error('frame too large');
+  const iv = new Uint8Array(12);
+  writeIV(iv, dir, counter);
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: new Uint8Array([magic]), tagLength: 128 },
+    key, plainU8));
+  const wire = new Uint8Array(5 + 12 + ct.length);
+  wire[0] = magic;
+  wire[1] = (ct.length >>> 24) & 0xff; wire[2] = (ct.length >>> 16) & 0xff;
+  wire[3] = (ct.length >>> 8) & 0xff; wire[4] = ct.length & 0xff;
+  wire.set(iv, 5); wire.set(ct, 17);
+  return wire;
+}
 
-  g.EW = g.EW || {};
-  g.EW.crypto = { b64, ub64, newSession, importB64, importKey, encStr, decStr, encChunk, decChunk, deriveKey, randomSalt };
-})(typeof window !== 'undefined' ? window : globalThis);
+export async function openFrame(key, senderDir, expectedCounter, wire) {
+  if (!(wire instanceof Uint8Array) || wire.length < 17) return { err: 'short' };
+  const magic = wire[0];
+  if (magic !== MAGIC_META && magic !== MAGIC_BULK) return { err: 'magic' };
+  const len = ((wire[1] << 24) | (wire[2] << 16) | (wire[3] << 8) | wire[4]) >>> 0;
+  if (len < 17 || wire.length !== 5 + 12 + len) return { err: 'len' };
+  const iv = wire.subarray(5, 17);
+  if (iv[0] !== senderDir) return { err: 'dir' };
+  const counter = readCounter(iv);
+  if (counter !== expectedCounter) return { err: 'counter' };
+  const cap = magic === MAGIC_META ? MAX_META_PLAIN : MAX_BULK_PLAIN;
+  if (len - 16 > cap) return { err: 'cap' };
+  try {
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv, additionalData: new Uint8Array([magic]), tagLength: 128 },
+      key, wire.subarray(17));
+    return { magic, pt: new Uint8Array(pt) };
+  } catch { return { err: 'auth' }; }
+}
+
+/* ---------- payload (de)compression for QR / paste strings ---------- */
+export async function packPayload(obj) {
+  const raw = enc.encode(JSON.stringify(obj));
+  if (typeof CompressionStream === 'undefined') return 'P' + u8ToB64(raw); // very old browser fallback
+  const cs = new CompressionStream('deflate-raw');
+  const stream = new Blob([raw]).stream().pipeThrough(cs);
+  const out = new Uint8Array(await new Response(stream).arrayBuffer());
+  return 'Z' + u8ToB64(out);
+}
+export async function unpackPayload(str) {
+  str = str.trim();
+  const tag = str[0];
+  const bytes = b64ToU8(str.slice(1));
+  if (tag === 'P') return JSON.parse(new TextDecoder().decode(bytes));
+  if (tag !== 'Z') throw new Error('bad payload');
+  const ds = new DecompressionStream('deflate-raw');
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return JSON.parse(new TextDecoder().decode(await new Response(stream).arrayBuffer()));
+}
+
+/* ---------- misc ---------- */
+export function fnv1a(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+export async function sha256Hex(u8) {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', u8));
+  return [...d].map(b => b.toString(16).padStart(2, '0')).join('');
+}

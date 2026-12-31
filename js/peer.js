@@ -1,231 +1,360 @@
-/* eWiShare — P2P protocol layer (transport-agnostic, testable without browser) */
-(function (g) {
-  'use strict';
-  const C = g.EW.crypto;
-  const CHUNK = 64 * 1024;        /* 64 KiB default chunk (10 GB = ~160k chunks, seq safe) */
-  const MIN_CHUNK = 16 * 1024;    /* fallback for older SCTP stacks */
-  const BLOCK = 4 * 1024 * 1024; /* receiver coalesces into 4 MiB blobs — memory stays bounded */
-  const MAX_FRAME = 320 * 1024;   /* any binary frame above this is invalid */
-  const MAX_TEXT = 16 * 1024;     /* any text frame above this is invalid */
+/* eWiShare — peer.js
+   Serverless WebRTC pairing (host = offerer, guest = answerer; SDP travels by QR or paste),
+   the encrypted PeerLink (heartbeat + drop detection) and the HostHub (multi-guest). */
 
-  /*
-   * createNode(opts):
-   *   key        CryptoKey (session)
-   *   sendText(s) / sendBinary(u8) / canSend() / waitDrain()
-   *   onMsg(m)                    decrypted control/chat JSON
-   *   onRawText(s)                relay hook — called ONLY for relayable ('c') frames
-   *   onRawBinary(u8)             relay hook (binary frames are always relayable)
-   *   onActivity()                any successful decrypt (heartbeat feed)
-   *   onPong(m)                   heartbeat pong {t, ts}
-   *   onKeyMismatch()             frames won't decrypt (wrong lock phrase / tamper)
-   *   onFileStart(m) / onFileProgress(m, received, total) / onBlock(blob)
-   *   onFileComplete(m) / onFileError(m, reason)
-   */
-  function createNode(opts) {
-    const key = opts.key;
-    let incoming = null;   /* {meta, parts[], buf[], bufLen, received} */
-    let chain = Promise.resolve();
-    let decryptFails = 0, everOk = false;
-    function enqueue(task) { chain = chain.then(task).catch(() => {}); }
+import {
+  DIR_HOST, DIR_GUEST, MAGIC_META, MAGIC_BULK,
+  sealFrame, openFrame, deriveKey, makePairCode, randomBytes, u8ToB64, b64ToU8,
+  packPayload, unpackPayload, fnv1a, MAX_META_PLAIN
+} from './crypto.js';
+import { packBulkPlain, unpackBulkPlain } from './transfer.js';
 
-    async function sendObj(obj, kind) {
-      const plain = (kind === 's' ? 's' : 'c') + JSON.stringify(obj);
-      const e = await C.encStr(key, plain);
-      if (opts.canSend && !opts.canSend()) await opts.waitDrain();
-      opts.sendText(JSON.stringify(e));
-    }
+export const DEFAULT_STUN = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478'
+];
 
-    async function sendChat(name, txt) {
-      await sendObj({ t: 'chat', name, txt, ts: Date.now() }, 'c');
-    }
-    function sendPing() { return sendObj({ t: 'ping', ts: Date.now() }, 's'); }
+const HB_PING_MS = 3000;   // heartbeat interval
+const HB_DEAD_MS = 12000;  // no inbound frame for this long = dead peer
 
-    async function process(msg) {
-      if (!msg || typeof msg !== 'object') return;
-      const t = msg.t;
-      if (t === 'ping') { await sendObj({ t: 'pong', ts: msg.ts }, 's'); return; }
-      if (t === 'pong') { if (opts.onPong) opts.onPong(msg); return; }
-      if (t === 'file-start') {
-        /* validate: hostile/buggy meta can never wedge the receiver */
-        const ok = typeof msg.fid === 'string' && msg.fid.length <= 40 &&
-          typeof msg.name === 'string' && msg.name.length <= 120 &&
-          typeof msg.size === 'number' && msg.size >= 0 && msg.size <= 1.1e12 &&
-          typeof msg.mime === 'string' && msg.mime.length <= 100;
-        if (!ok) return;
-        stopIncoming(false);
-        incoming = { meta: msg, parts: [], buf: [], bufLen: 0, received: 0 };
-        if (opts.onFileStart) opts.onFileStart(msg);
-      } else if (t === 'file-end') {
-        if (incoming && incoming.meta.fid === msg.fid) {
-          flushBlock();
-          const m = incoming.meta;
-          const received = incoming.received;
-          const parts = incoming.parts;
-          incoming = null;
-          if (received === m.size) {
-            if (opts.onFileComplete) opts.onFileComplete(m, parts);
-          } else {
-            if (opts.onFileError) opts.onFileError(m, 'incomplete ' + received + '/' + m.size);
-          }
-        }
-      } else if (t === 'cancel') {          /* sender gave up */
-        if (incoming && incoming.meta.fid === msg.fid) {
-          const m = incoming.meta;
-          stopIncoming(false);
-          if (opts.onFileError) opts.onFileError(m, 'cancelled');
-        }
-      } else if (t === 'stop') {            /* receiver asked the sender to stop */
-        if (opts.onStop) opts.onStop(msg);
-      } else if (t === 'chat') {
-        if (typeof msg.txt === 'string' && msg.txt.length <= 2000 &&
-            typeof msg.name === 'string' && msg.name.length <= 24) {
-          if (opts.onMsg) opts.onMsg(msg);
-        }
-      } else if (t === 'hello') {
-        if (typeof msg.name === 'string' && msg.name.length <= 24 && opts.onMsg) opts.onMsg(msg);
-      } else if (opts.onMsg) {
-        opts.onMsg(msg);
-      }
-    }
+function rtcConfig(stunList) {
+  return {
+    iceServers: stunList.map(u => ({ urls: u })).filter(s => s.urls),
+    iceCandidatePoolSize: 4
+  };
+}
 
-    function stopIncoming(emit) {
-      if (!incoming) return;
-      const m = incoming.meta;
-      incoming = null;
-      if (emit && opts.onFileError) opts.onFileError(m, 'stopped');
-    }
-
-    function handleText(str) {
-      try {
-        if (typeof str !== 'string' || str.length > MAX_TEXT) return;
-        const env = JSON.parse(str);
-        if (!env || !env.iv || !env.ct) return;
-        enqueue(async () => {
-          let plain;
-          try { plain = await C.decStr(key, env.iv, env.ct); }
-          catch (e) { noteDecryptFail(); return; }
-          everOk = true; decryptFails = 0;
-          if (opts.onActivity) opts.onActivity();
-          let relayKind = 'c';
-          if (plain[0] === 's') { relayKind = null; plain = plain.slice(1); }
-          else if (plain[0] === 'c') { plain = plain.slice(1); }
-          /* relay BEFORE local processing so guests never wait on the host's decrypt */
-          if (relayKind === 'c' && opts.onRawText) { try { opts.onRawText(str); } catch (e) {} }
-          try { await process(JSON.parse(plain)); } catch (e) {}
-        });
-      } catch (e) { /* not our frame — ignore */ }
-    }
-
-    async function oneBinary(u8) {
-      if (u8.length > MAX_FRAME) { if (opts.onKeyMismatch && !everOk) opts.onKeyMismatch(); return; }
-      if (!incoming) return; /* stray binary — ignore silently */
-      try {
-        const pt = await C.decChunk(key, u8);
-        everOk = true; decryptFails = 0;
-        if (opts.onActivity) opts.onActivity();
-        incoming.buf.push(pt);
-        incoming.bufLen += pt.length;
-        incoming.received += pt.length;
-        if (incoming.bufLen >= BLOCK) flushBlock();
-        if (opts.onFileProgress) opts.onFileProgress(incoming.meta, incoming.received, incoming.meta.size);
-      } catch (e) {
-        if (incoming) { const m = incoming.meta; incoming = null; if (opts.onFileError) opts.onFileError(m, 'corrupt frame'); }
-        noteDecryptFail();
-      }
-    }
-
-    function flushBlock() {
-      if (!incoming || !incoming.bufLen) return;
-      const blob = new Blob(incoming.buf);
-      const meta = incoming.meta;
-      incoming.parts.push(blob);
-      incoming.buf = []; incoming.bufLen = 0;
-      if (opts.onBlock) { try { opts.onBlock(meta, blob); } catch (e) {} }
-    }
-
-    function snapshot() { /* current received bytes as a Blob (for live preview) */
-      if (!incoming) return new Blob();
-      return new Blob(incoming.parts.concat([new Blob(incoming.buf)]));
-    }
-
-    function noteDecryptFail() {
-      decryptFails++;
-      /* 3 straight failures with zero successes = wrong lock phrase (or hard tamper) */
-      if (decryptFails >= 3 && !everOk && opts.onKeyMismatch) opts.onKeyMismatch();
-    }
-
-    function handleBinary(u8) {
-      if (opts.onRawBinary) { try { opts.onRawBinary(u8); } catch (e) {} }
-      enqueue(() => oneBinary(u8));
-    }
-
-    function sendStop(fid) { return sendObj({ t: 'stop', fid }, 'c'); }
-    function sendCancel(fid) { return sendObj({ t: 'cancel', fid }, 'c'); }
-
-    return { sendObj, sendChat, sendPing, sendStop, sendCancel, handleText, handleBinary, snapshot, CHUNK };
-  }
-
-  /*
-   * sendFile — broadcast a file to N destinations.
-   * Encrypts each chunk ONCE, sends the identical frame to all dests (same session key).
-   * dests: [{ sendText, sendBinary, canSend, waitDrain, maxChunk? }]
-   * readChunk(off, len) -> Promise<Uint8Array>   (must be memory-bounded: file.slice)
-   * meta: {fid, name, size, mime, from}
-   * onProgress(sent, total, ms)
-   * isCancelled() -> bool
-   * Returns {sent, ms, chunkSize}
-   */
-  async function sendFile(key, readChunk, meta, dests, onProgress, isCancelled) {
-    if (!dests.length) throw new Error('no destinations');
-    const total = meta.size;
-    let chunkSize = CHUNK;
-    for (const d of dests) if (d.maxChunk && d.maxChunk < chunkSize) chunkSize = d.maxChunk;
-    if (chunkSize < MIN_CHUNK) chunkSize = MIN_CHUNK;
-    const nChunks = total > 0 ? Math.ceil(total / chunkSize) : 0;
-    const startMsg = { t: 'file-start', fid: meta.fid, name: meta.name, size: meta.size, mime: meta.mime, chunkSize, from: meta.from };
-    for (const d of dests) {
-      const e = await C.encStr(key, 'c' + JSON.stringify(startMsg));
-      d.sendText(JSON.stringify(e));
-    }
-    let sent = 0;
+/* wait for full ICE gathering (non-trickle SDP -> QR contains every candidate,
+   so the connection carries both LAN and public paths and survives route changes) */
+async function gatherComplete(pc, timeoutMs = 4000) {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise(res => {
     const t0 = Date.now();
-    let lastPaint = 0;
-    for (let i = 0; i < nChunks; i++) {
-      if (isCancelled && isCancelled()) {
-        for (const d of dests) {
-          try {
-            const c = await C.encStr(key, 'c' + JSON.stringify({ t: 'cancel', fid: meta.fid }));
-            d.sendText(JSON.stringify(c));
-          } catch (e) {}
-        }
-        throw new Error('cancelled');
-      }
-      const off = i * chunkSize;
-      const len = Math.min(chunkSize, total - off);
-      const chunk = await readChunk(off, len);
-      const frame = await C.encChunk(key, chunk);
-      /* backpressure — wait until every destination drained */
-      const busy = dests.filter(d => d.canSend && !d.canSend());
-      if (busy.length) await Promise.all(busy.map(d => d.waitDrain()));
-      const alive = dests.filter(d => !d.closed || !d.closed());
-      if (!alive.length) throw new Error('all destinations closed');
-      for (const d of dests) { if (!d.closed || !d.closed()) { try { d.sendBinary(frame); } catch (e) {} } }
-      sent += len;
-      if (onProgress && (Date.now() - lastPaint > 150 || i === nChunks - 1)) {
-        lastPaint = Date.now();
-        onProgress(sent, total, Date.now() - t0);
-      }
-    }
-    const endMsg = { t: 'file-end', fid: meta.fid };
-    for (const d of dests) {
-      try {
-        const e = await C.encStr(key, 'c' + JSON.stringify(endMsg));
-        d.sendText(JSON.stringify(e));
-      } catch (e) {}
-    }
-    return { sent, ms: Date.now() - t0, chunkSize };
+    const fin = () => { clearInterval(iv); pc.removeEventListener('icegatheringstatechange', ch); res(); };
+    const ch = () => { if (pc.iceGatheringState === 'complete') fin(); };
+    const iv = setInterval(() => { if (pc.iceGatheringState === 'complete' || Date.now() - t0 > timeoutMs) fin(); }, 100);
+    pc.addEventListener('icegatheringstatechange', ch);
+  });
+}
+function sdpHasCandidates(sdp) { return /a=candidate:/.test(sdp || ''); }
+
+/* ============================ PeerLink ============================ */
+export class PeerLink {
+  constructor(dc, pc, key, myDir, chunkSize) {
+    this.dc = dc; this.pc = pc; this.key = key;
+    this.myDir = myDir;
+    this.peerDir = myDir === DIR_HOST ? DIR_GUEST : DIR_HOST;
+    this.sendCounter = 0;
+    this.recvCounter = 0;
+    this.dead = false;
+    this.state = 'open';
+    this.chunk = Math.min(chunkSize || 131072, Math.max(16384, Math.floor((dc.maxMessageSize || 262144) - 64)));
+    this.high = Math.max(this.chunk * 8, 1048576);
+    this.low = Math.max(this.chunk * 2, 262144);
+    this.lastRecvAt = performance.now();
+    this.onmeta = () => {}; this.onbulk = () => {}; this.onstate = () => {}; this.onerror = () => {};
+    this.name = '';
+    this.peerId = '';
+    this._hb = null;
   }
 
-  g.EW = g.EW || {};
-  g.EW.peer = { createNode, sendFile, CHUNK, MIN_CHUNK, BLOCK };
-})(typeof window !== 'undefined' ? window : globalThis);
+  start() {
+    this.dc.binaryType = 'arraybuffer';
+    this.dc.bufferedAmountLowThreshold = this.low;
+    this.dc.onmessage = ev => this._recv(new Uint8Array(ev.data));
+    this.dc.onclose = () => this._fail('channel closed');
+    this.dc.onerror = () => this._fail('channel error');
+    if (this.pc) {
+      this.pc.onconnectionstatechange = () => {
+        const s = this.pc.connectionState;
+        if (s === 'failed' || s === 'closed') this._fail('connection ' + s);
+        else if (s === 'disconnected') this._setState('reconnecting');
+        else if (s === 'connected') this._setState('open');
+      };
+    }
+    this._hb = setInterval(() => this._ping(), HB_PING_MS);
+    this._setState('open');
+  }
+
+  _ping() {
+    if (this.dead) return;
+    if (performance.now() - this.lastRecvAt > HB_DEAD_MS) {
+      this._fail('peer timed out');
+      return;
+    }
+    try { this.sendMeta({ t: '__ping' }); } catch { this._fail('send failed'); }
+  }
+
+  _recv(wire) {
+    if (this.dead) return;
+    this.lastRecvAt = performance.now();
+    // serialize: counter checks must follow arrival order, async decrypts may finish out of order
+    this._recvChain = (this._recvChain || Promise.resolve()).then(async () => {
+      if (this.dead) return;
+      const r = await openFrame(this.key, this.peerDir, this.recvCounter, wire);
+      if (this.dead) return;
+      if (r.err) { this.onerror(r.err); this._fail('protocol ' + r.err); return; }
+      this.recvCounter++;
+      if (r.magic === MAGIC_META) {
+        let obj = null;
+        try { obj = JSON.parse(new TextDecoder().decode(r.pt)); } catch { this._fail('bad meta'); return; }
+        if (obj && typeof obj.t === 'string' && obj.t.length <= 24) this.onmeta(obj);
+      } else {
+        const b = unpackBulkPlain(r.pt);
+        if (!b) { this._fail('bad bulk'); return; }
+        this.onbulk(b.fid, b.seq, b.offset, b.payload);
+      }
+    }).catch(() => this._fail('recv error'));
+  }
+
+  /* All sends go through one chain: concurrent async encrypts can resolve out of
+     order, which would scramble the counter order on the wire and trip the
+     receiver's replay protection. Serializing keeps frames strictly ordered. */
+  sendMeta(obj) {
+    if (this.dead) return Promise.reject(new Error('link dead'));
+    const json = JSON.stringify(obj);
+    if (json.length > MAX_META_PLAIN) return Promise.reject(new Error('meta too large'));
+    const plain = new TextEncoder().encode(json);
+    this._sendChain = (this._sendChain || Promise.resolve()).then(async () => {
+      if (this.dead) throw new Error('link dead');
+      const w = await sealFrame(this.key, this.myDir, this.sendCounter++, MAGIC_META, plain);
+      this._sendWire(w);
+    });
+    return this._sendChain;
+  }
+  sendMetaNow(obj) { // fire-and-forget variant used in hot paths
+    this.sendMeta(obj).catch(() => {});
+  }
+
+  sendBulk(fid, seq, offset, u8) {
+    if (this.dead) return Promise.reject(new Error('link dead'));
+    if (this.dc.readyState !== 'open') return Promise.reject(new Error('channel not open'));
+    const plain = packBulkPlain(fid, seq, offset, u8);
+    this._sendChain = (this._sendChain || Promise.resolve()).then(async () => {
+      if (this.dead) throw new Error('link dead');
+      if (this.dc.readyState !== 'open') throw new Error('channel not open');
+      if (this.dc.bufferedAmount > this.high) await this._waitLow();
+      if (this.dead) throw new Error('link dead');
+      const w = await sealFrame(this.key, this.myDir, this.sendCounter++, MAGIC_BULK, plain);
+      this._sendWire(w);
+    });
+    return this._sendChain;
+  }
+
+  _sendWire(w) {
+    if (this.dead || this.dc.readyState !== 'open') throw new Error('channel not open');
+    this.dc.send(w.buffer);
+  }
+
+  _waitLow() {
+    return new Promise(res => {
+      let settled = false;
+      const fin = () => { if (!settled) { settled = true; clearInterval(iv); this.dc.removeEventListener('bufferedamountlow', fin); res(); } };
+      const iv = setInterval(() => { if (this.dead || this.dc.readyState !== 'open' || this.dc.bufferedAmount <= this.low) fin(); }, 120);
+      this.dc.addEventListener('bufferedamountlow', fin);
+      if (this.dc.bufferedAmount <= this.low) fin();
+    });
+  }
+
+  _setState(s) { if (this.state !== s) { this.state = s; this.onstate(s); } }
+  _fail(reason) {
+    if (this.dead) return;
+    this.dead = true;
+    this.state = 'lost';
+    clearInterval(this._hb);
+    try { this.dc.close(); } catch {}
+    try { this.pc && this.pc.close(); } catch {}
+    this.onstate('lost', reason);
+  }
+  close(reason) {
+    if (!this.dead) {
+      try { this.sendMetaNow({ t: '__bye' }); } catch {}
+    }
+    this._fail(reason || 'closed');
+  }
+}
+
+/* ============================ HostHub (host side) ============================ */
+export class HostHub {
+  constructor(opts = {}) {
+    this.stun = opts.stun || DEFAULT_STUN;
+    this.chunk = opts.chunk || 131072;
+    this.peers = new Map();      // peerId -> {link, name, id}
+    this.pending = new Map();    // inviteId -> {pc, dc, code, salt}
+    this.onPeer = () => {};      // (link)
+    this.onLeft = () => {};      // (link, reason)
+    this.onInvite = () => {};    // ()
+    this._inviteSeq = 0;
+  }
+
+  get viewers() { return this.peers.size; }
+
+  async makeInvite() {
+    const code = makePairCode();
+    const salt = u8ToB64(randomBytes(16));
+    const mk = () => {
+      const pc = new RTCPeerConnection(rtcConfig(this.stun));
+      const dc = pc.createDataChannel('eWiShare', { ordered: true });
+      const entry = { pc, dc, code, salt, opened: false };
+      // attach BEFORE any await: with instant ICE the channel can open while we still await
+      dc.onopen = () => this._onOpen(entry);
+      dc.onerror = () => { try { pc.close(); } catch {} };
+      return entry;
+    };
+    let entry = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const e = mk();
+      await e.pc.setLocalDescription(await e.pc.createOffer());
+      await gatherComplete(e.pc);
+      if (sdpHasCandidates(e.pc.localDescription && e.pc.localDescription.sdp)) { entry = e; break; }
+      try { e.pc.close(); } catch {} // no candidates gathered (network hiccup) — retry
+      await new Promise(r => setTimeout(r, 250));
+    }
+    if (!entry) entry = mk(); // last resort
+    const inviteId = (++this._inviteSeq).toString(36) + '-' + u8ToB64(randomBytes(3)).slice(0, 4);
+    const payload = { v: 2, i: inviteId, c: code, s: salt, o: entry.pc.localDescription.sdp };
+    this.pending.set(inviteId, entry);
+    if (this.pending.size > 6) { // drop oldest stale invite
+      const first = this.pending.keys().next().value;
+      const p = this.pending.get(first);
+      if (p) { try { p.pc.close(); } catch {} }
+      this.pending.delete(first);
+    }
+    const payloadStr = await packPayload(payload);
+    this.onInvite();
+    return { payloadStr, code, inviteId };
+  }
+
+  async _onOpen(entry) {
+    if (entry.opened || this._ending) return;
+    entry.opened = true;
+    // buffer any frames that arrive while we derive the key (~300ms)
+    const early = [];
+    entry.dc.onmessage = ev => early.push(ev.data);
+    const key = await deriveKey(entry.code, entry.salt);
+    const link = new PeerLink(entry.dc, entry.pc, key, DIR_HOST, this.chunk);
+    this._wire(link); // start() reassigns dc.onmessage
+    for (const m of early) { try { link._recv(new Uint8Array(m)); } catch {} } // replay in order
+  }
+
+  async acceptReply(payloadStr) {
+    let reply;
+    try { reply = await unpackPayload(payloadStr); } catch { return { ok: false, err: 'unreadable reply' }; }
+    if (!reply || reply.v !== 2 || !reply.i || !reply.a) return { ok: false, err: 'malformed reply' };
+    const entry = this.pending.get(reply.i);
+    if (!entry) return { ok: false, err: 'invite expired — show the latest invite QR' };
+    try {
+      await entry.pc.setRemoteDescription({ type: 'answer', sdp: reply.a });
+    } catch { return { ok: false, err: 'bad answer SDP' }; }
+    this.pending.delete(reply.i);
+    if (entry.dc.readyState === 'open') this._onOpen(entry); // already open (fast ICE) — event missed
+    return { ok: true };
+  }
+
+  _wire(link) {
+    const hub = this;
+    link.onmeta = obj => hub._onMeta(link, obj);
+    link.onstate = (s, why) => hub._onState(link, s, why);
+    link.start();
+  }
+
+  _onMeta(link, obj) {
+    if (obj.t === 'hello') {
+      const id = String(obj.id || '').slice(0, 16) || ('p' + Math.random().toString(36).slice(2, 8));
+      const name = String(obj.name || 'Guest').slice(0, 40);
+      link.peerId = id; link.name = name;
+      if (!this.peers.has(id)) this.peers.set(id, { link, name });
+      link.sendMetaNow({ t: 'welcome', id, films: 'sync' });
+      this.onPeer(link, name);
+    } else if (this.onAppMeta) {
+      this.onAppMeta(link, obj);
+    }
+  }
+
+  _onState(link, s, why) {
+    if (s === 'lost' && link.peerId) {
+      const gone = this.peers.get(link.peerId);
+      this.peers.delete(link.peerId);
+      this.onLeft(link, why || '', gone ? gone.name : link.name);
+      // notify remaining peers
+      this.broadcast({ t: 'peer-left', name: gone ? gone.name : (link.name || 'A guest') });
+    }
+  }
+
+  broadcast(obj) { for (const p of this.peers.values()) { try { p.link.sendMetaNow(obj); } catch {} } }
+
+  endSession() {
+    this.broadcast({ t: 'bye' });
+    for (const p of this.peers.values()) { try { p.link.close('host ended'); } catch {} }
+    this.peers.clear();
+    for (const p of this.pending.values()) { try { p.pc.close(); } catch {} }
+    this.pending.clear();
+  }
+}
+
+/* ============================ GuestClient ============================ */
+export class GuestClient {
+  constructor(opts = {}) {
+    this.stun = opts.stun || DEFAULT_STUN;
+    this.chunk = opts.chunk || 131072;
+    this.link = null;
+    this.onlink = () => {};
+    this.onpayload = () => {}; // reply string ready for host to scan
+  }
+
+  async join(payloadStr) {
+    const inv = await unpackPayload(payloadStr);
+    if (!inv || inv.v !== 2 || !inv.o || !inv.c || !inv.s) throw new Error('unreadable invite');
+    this.code = inv.c; this.salt = inv.s;
+    this._early = [];
+    let answerSdp = null, pc = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      pc = new RTCPeerConnection(rtcConfig(this.stun));
+      this.pc = pc;
+      this._early = [];
+      this._dc = null;
+      await pc.setRemoteDescription({ type: 'offer', sdp: inv.o });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gatherComplete(pc);
+      answerSdp = pc.localDescription.sdp;
+      if (sdpHasCandidates(answerSdp)) break;
+      try { pc.close(); } catch {} // no candidates — retry with a fresh pc
+      await new Promise(r => setTimeout(r, 250));
+    }
+    pc.ondatachannel = ev => {
+      const ch = ev.channel;
+      ch.onmessage = e => this._early.push(e.data); // buffer until the link is wired
+      this._dc = ch;
+      this._scheduleLink();
+    };
+    const reply = { v: 2, i: inv.i, a: answerSdp };
+    const replyStr = await packPayload(reply);
+    this.onpayload(replyStr);
+    return { replyStr, code: inv.c };
+  }
+
+  async _scheduleLink() {
+    if (this._linkBusy) return;
+    this._linkBusy = true;
+    try {
+      const key = await deriveKey(this.code, this.salt);
+      const ch = this._dc;
+      for (;;) {
+        if (!ch) return; // no datachannel yet — datachannel event will re-schedule
+        if (ch.readyState === 'open') break;
+        await new Promise(r => setTimeout(r, 120));
+      }
+      const link = new PeerLink(ch, this.pc, key, DIR_GUEST, this.chunk);
+      this.link = link;
+      this.onlink(link);   // synchronous wiring (assigns onmeta/onbulk/onstate)
+      link.start();        // attach transport handlers + heartbeat — CRITICAL: without it the guest never receives
+      for (const m of this._early) { try { link._recv(new Uint8Array(m)); } catch {} } // replay in order
+      this._early = [];
+    } finally { this._linkBusy = false; }
+  }
+
+  sayHello(link, name, id) {
+    link.sendMetaNow({ t: 'hello', name, id });
+  }
+}

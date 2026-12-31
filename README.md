@@ -1,39 +1,37 @@
 # eWiShare
 
-Encrypted peer-to-peer messenger + file/film sharing. No backend — any device can be the server.
+Encrypted, serverless peer-to-peer film screenings, chat and file sharing — straight from your phone. **Any device can be the server.** No backend, no cloud, no account, no tracking.
 
-## Use it (2 minutes)
+## How it works
+1. **Host:** tap **Be the Server** → an invite QR appears.
+2. **Guests:** tap **Join a Session** → scan the invite QR (or paste the code) → a reply QR appears.
+3. **Host:** tap **Scan guest reply** (or paste the reply) → connected. Each guest repeats step 2-3. Chat, films and files flow directly between devices (WebRTC), end-to-end encrypted with AES-256-GCM.
 
-1. **Host:** open the app → tap **Be the Server** → your device is now hosting.
-2. Send the **invite code** to the other device (Share / QR / copy).
-3. **Guest:** pastes it → taps **Join** → sends the **answer code** back → host taps **Link device**. Linked.
-4. Chat, send files, host films — everything goes device-to-device, AES-256-GCM encrypted.
+## Films (the big one)
+- **Host a Film** is its own section: choose a movie, guests get a gallery with poster, title and size, and watch in the **original quality** in a locked 16:9 player.
+- **WebM/MKV** stream instantly on demand (memory-bounded MSE). **MP4/MOV** cache to the browser's private disk storage (OPFS) then play — both survive 10GB+ files, nothing is loaded into RAM.
+- **Downloads only if the host allows them** — toggle "Downloads allowed" per film. Without it, guests can still watch the whole film as long as the host keeps hosting.
+- **Host stops → everyone is notified** and playback ends. The host's background notification shows the session is running and can **end it from the notification** or in-app.
 
-Optional **lock phrase**: set one while hosting and only people who know it can decrypt — the invite code alone is then useless to an eavesdropper.
-
-## Big files (10 GB+)
-
-- Films transfer as 64 KiB encrypted chunks with backpressure and live speed/ETA.
-- On Chrome/Edge (desktop & Android): tap **Save to disk** on an incoming transfer — bytes stream straight to the file on disk as they arrive, so size is unlimited.
-- Live **Preview** unlocks after the first 4 MB of a video while it keeps transferring.
-- Full **integrity check** at the end (size + per-chunk GCM tags). Wrong byte = transfer stops.
-
-## Reliability
-
-- **Peer-left detection**: 2.5 s heartbeat — if a device leaves or dies, you get a toast, a chat system line and an auto-refreshed invite to reconnect.
-- **Live latency + path** (LAN / Internet / Relayed) per linked device.
-- Codes survive messengers: pasted with line breaks or spaces, they still parse.
-
-## Deploy (GitHub Pages)
-
-Push these files to a repo → Settings → Pages → Branch: main → Save. The app is live at `https://<user>.github.io/<repo>/`. It is a PWA: visitors can install it and use it offline.
+## Robustness
+- Heartbeat pings detect any leaver in ≤ 12s (usually instantly) and everyone is notified.
+- Full ICE candidates (LAN + public) are baked into the invite QR so connections survive network changes.
+- Backpressure-controlled chunked transfer (bounded send buffer, disk write-through) — memory stays flat even on 10GB+ files.
 
 ## Files
+Any size, any type. Guests can save to disk (File System Access) or to the app's private cache. Chunk size and STUN servers configurable in Settings.
 
-`index.html` app · `css/styles.css` glass UI · `js/crypto.js` AES-GCM + lock-phrase derivation · `js/codec.js` invite codes · `js/peer.js` P2P transfer engine · `js/app.js` logic · `terms.html` / `privacy.html` / `age.html` legal · `manifest.json` + `sw.js` PWA · `icons/`
+## Run / deploy
+- **Locally:** host a static server (e.g. `python3 -m http.server`) and open `index.html`. WebRTC and the service worker need `http(s)://`, not `file://`.
+- **GitHub Pages:** push this folder as a repository, enable Pages. That's the whole deployment.
 
-## Testing
+## Browser support
+Best on Chromium (Chrome/Edge/Android Chrome): camera QR scanning, disk streaming (File System Access / OPFS), MSE streaming, wake lock and notification actions. Firefox/Safari work with paste-pairing and memory-bounded transfers.
 
-Open `index.html?selftest=1` — runs real WebRTC loopback tests (handshake, chat, 5 MB encrypted transfer, cancel, UI checks) in the browser and prints PASS/FAIL lines.
+## Legal
+Terms, Privacy and Age Policy pages included. eWiShare is a tool only — the people hosting and sharing are responsible for their content.
 
-Legal: eWiShare is software, not a service. All content and actions are the full responsibility of its users.
+## Honest limitations
+- MP4/MKV files start after a private cache pass (WebM starts instantly).
+- Background hosting lives as long as the browser keeps the page alive (wake lock helps; no OS-level background execution exists for PWAs).
+- "Allow downloads" is app-level, not DRM (stated plainly in the Privacy page).
