@@ -1,38 +1,31 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Privacy — eWiShare</title>
-<link rel="stylesheet" href="css/styles.css">
-</head>
-<body class="legal">
-<div class="page glass pad">
-  <a class="btn small" href="index.html">← Back</a>
-  <h1>Privacy Policy</h1>
-  <p class="dim small">Last updated: December 2025 · Short version: we can’t see anything you do.</p>
-
-  <h2>What we collect</h2>
-  <p>Nothing. There is no server, no analytics, no account, no log-in, no tracking, no advertising and no third-party code loaded at runtime. The app works entirely between the devices in your session.</p>
-
-  <h2>What stays on your device</h2>
-  <ul>
-    <li>Your display name and settings — in your browser’s local storage.</li>
-    <li>Hosted film references — in your browser’s private storage, so you can resume.</li>
-    <li>Film caches received while watching — in Origin Private File System storage. “Clear film cache” or “Clear app data” in Settings removes them.</li>
-  </ul>
-
-  <h2>What other session members can see</h2>
-  <p>Your display name, your IP is visible to peers you connect to (inherent to direct peer-to-peer connections), the films you host, and the files you send. Chat and file content are encrypted end-to-end with AES-256-GCM, but the people you connect with can of course see what you send them.</p>
-
-  <h2>Encryption</h2>
-  <p>Every message, chat line and file chunk is encrypted with AES-256-GCM using a key derived in your browsers from the pairing code. Keys never leave your devices. The pairing QR/paste code is the only thing you need to share out-of-band — share it only with people you want in the session.</p>
-
-  <h2>Download control</h2>
-  <p>“Allow downloads” is a host courtesy inside the app, not digital rights management (DRM). A technically skilled member of a session can always capture what their device receives. Use the tool with people you trust.</p>
-
-  <h2>Children</h2>
-  <p>See the Age Policy page.</p>
-</div>
-</body>
-</html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1020"><title>Privacy — eWiShare</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><style>
+body{margin:0;font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e9eefc;background:linear-gradient(160deg,#0b1020,#131b33 60%,#1b2547);min-height:100dvh}
+main{max-width:720px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:17px;margin:26px 0 8px;color:#9aa6c8}
+p,li{color:#cfd7ee}a{color:#7aa2ff}small{color:#9aa6c8}
+.card{background:rgba(22,30,58,.62);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.1);border-radius:18px;padding:20px 22px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+nav{display:flex;gap:14px;margin-bottom:18px;font-size:13px}</style></head>
+<body><main><nav><a href="./">← eWiShare</a><a href="terms.html">Terms</a><a href="privacy.html">Privacy</a><a href="age.html">Age policy</a></nav>
+<h1>Privacy</h1><small>Effective 1 January 2027 · Applies to the eWiShare web app on every domain it is served from.</small>
+<div class="card">
+<h2>No accounts, no servers, no analytics</h2>
+<p>eWiShare collects nothing. There is no backend, no database, no analytics script, no advertising identifier and no tracking cookie. The app cannot see your sessions because it never receives them.</p>
+<h2>What stays on your device</h2>
+<ul>
+<li><b>Settings and display name</b> — stored in your browser's local storage.</li>
+<li><b>Chat history</b> — kept only in your browser, per session, capped at 200 messages. Use "Erase app data" to delete it.</li>
+<li><b>Film cache</b> — to play a film while it is being streamed, the app stores received chunks in private browser storage (Origin Private File System). This space is not visible as files, is managed by your browser and is removed when you clear it or erase site data.</li>
+</ul>
+<h2>What is transmitted</h2>
+<p>Only the people you connect with receive your data. Everything — chat, metadata and file chunks — is encrypted with AES-256-GCM using keys that exist only on the connected devices and are exchanged inside the invite code you share by QR or copy-paste.</p>
+<h2>Network</h2>
+<p>STUN servers (configurable in Settings) are used only to discover your own public network address so two devices can find each other. They receive no content, no messages and no names. On the same network, connections usually stay local.</p>
+<h2>Notifications</h2>
+<p>With your permission, the app shows a "hosting is running" notification while you host, so you can stop it from the notification shade. No push service is used.</p>
+<h2>Your choices</h2>
+<p>You can clear the film cache, erase all app data or uninstall the app at any time. Uninstalling removes local data according to your browser's policy.</p></div>
+<p><small>eWiShare is free software provided as-is, without warranties of any kind.</small></p>
+</main></body></html>

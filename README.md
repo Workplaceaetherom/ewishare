@@ -1,37 +1,53 @@
 # eWiShare
 
-Encrypted, serverless peer-to-peer film screenings, chat and file sharing — straight from your phone. **Any device can be the server.** No backend, no cloud, no account, no tracking.
+Encrypted, serverless film screenings, chat and file sharing. **Your device is the server** — no backend, no accounts, no uploads, no broker.
 
-## How it works
-1. **Host:** tap **Be the Server** → an invite QR appears.
-2. **Guests:** tap **Join a Session** → scan the invite QR (or paste the code) → a reply QR appears.
-3. **Host:** tap **Scan guest reply** (or paste the reply) → connected. Each guest repeats step 2-3. Chat, films and files flow directly between devices (WebRTC), end-to-end encrypted with AES-256-GCM.
+## What it does
 
-## Films (the big one)
-- **Host a Film** is its own section: choose a movie, guests get a gallery with poster, title and size, and watch in the **original quality** in a locked 16:9 player.
-- **WebM/MKV** stream instantly on demand (memory-bounded MSE). **MP4/MOV** cache to the browser's private disk storage (OPFS) then play — both survive 10GB+ files, nothing is loaded into RAM.
-- **Downloads only if the host allows them** — toggle "Downloads allowed" per film. Without it, guests can still watch the whole film as long as the host keeps hosting.
-- **Host stops → everyone is notified** and playback ends. The host's background notification shows the session is running and can **end it from the notification** or in-app.
+- **Host a Film** — the host picks a video; guests **watch instantly in original quality** in a locked 16:9 player. Playback is served on demand: the service worker answers the player's byte-range requests from a private chunk cache and asks the host only for the ranges that are needed. **Downloads are off by default** and only appear when the host flips the per-film switch.
+- **Share files of any size** — chunked, streamed straight to disk (File System Access API when available, otherwise private app storage). Nothing is held in memory.
+- **Chat** — end-to-end encrypted, rendered as plain text (no HTML injection).
+- **Hosting stays on until the host stops it** — a persistent background notification shows it is running and has a **Stop hosting** action. A dropped guest rejoins with one scan; the private cache and the playback position are kept.
+- Installable PWA that works offline once loaded.
 
-## Robustness
-- Heartbeat pings detect any leaver in ≤ 12s (usually instantly) and everyone is notified.
-- Full ICE candidates (LAN + public) are baked into the invite QR so connections survive network changes.
-- Backpressure-controlled chunked transfer (bounded send buffer, disk write-through) — memory stays flat even on 10GB+ files.
+## How a session works (no signaling server)
 
-## Files
-Any size, any type. Guests can save to disk (File System Access) or to the app's private cache. Chunk size and STUN servers configurable in Settings.
+1. Host taps **Be the Server**. The app creates a WebRTC offer and a fresh 256-bit key and shows them as a QR code (plus a copyable code).
+2. Guest opens eWiShare, taps **Join a Session**, scans the QR (or pastes the code). The app creates the answer and shows a **reply QR**.
+3. The host scans the reply (or pastes it). The direct, encrypted connection opens.
 
-## Run / deploy
-- **Locally:** host a static server (e.g. `python3 -m http.server`) and open `index.html`. WebRTC and the service worker need `http(s)://`, not `file://`.
-- **GitHub Pages:** push this folder as a repository, enable Pages. That's the whole deployment.
+Each guest gets their own invite and key. The host can serve several guests; the invite refreshes automatically after each one connects.
+
+## Deploy (GitHub Pages)
+
+Upload the contents of this folder to a repository and enable Pages. Every path is relative, so it works at `https://<user>.github.io/<repo>/`. `.nojekyll` is included.
+
+## Security
+
+- AES-256-GCM on every control message and every file chunk. Keys are derived with HKDF from a per-invite random key that never leaves the two devices.
+- Bulk chunks use a per-stream counter IV — a unique IV for every chunk of a 10 GB transfer.
+- Messages are size-limited, type-checked and rate-limited; chat text is inserted with `textContent`.
+- Download control is a host courtesy, not DRM: anyone with the invite can watch, and a determined guest can always capture their own screen.
 
 ## Browser support
-Best on Chromium (Chrome/Edge/Android Chrome): camera QR scanning, disk streaming (File System Access / OPFS), MSE streaming, wake lock and notification actions. Firefox/Safari work with paste-pairing and memory-bounded transfers.
 
-## Legal
-Terms, Privacy and Age Policy pages included. eWiShare is a tool only — the people hosting and sharing are responsible for their content.
+| Feature | Chrome / Edge on Android & desktop | Safari / iOS |
+| --- | --- | --- |
+| Host, join, chat, watch films | yes | yes (16.4+) |
+| Save files to a chosen folder | yes (File System Access) | saved in app storage first, then exported |
+| Background hosting notification | yes | only when installed to the Home Screen (16.4+) |
+| Camera QR scanning | yes (BarcodeDetector) | paste the code instead |
 
-## Honest limitations
-- MP4/MKV files start after a private cache pass (WebM starts instantly).
-- Background hosting lives as long as the browser keeps the page alive (wake lock helps; no OS-level background execution exists for PWAs).
-- "Allow downloads" is app-level, not DRM (stated plainly in the Privacy page).
+## Honest limits
+
+- Without a signaling server, a connection that fully drops needs the guest to scan the host's invite again. Hosting itself keeps running (films, files and chat stay), and the rejoin takes one scan.
+- Very large transfers need the tab to stay open on the host; mobile browsers may pause background pages.
+- Chrome's IndexedDB stores the private film cache; use **Settings → Clear film cache** to free space.
+
+## Terms, privacy, age policy
+
+See `terms.html`, `privacy.html`, `age.html`. eWiShare is a platform only: it hosts nothing and is not responsible for what users transmit.
+
+## Credits
+
+QR generation: [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT).

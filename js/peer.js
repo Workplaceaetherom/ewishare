@@ -1,13 +1,21 @@
 /* eWiShare — peer.js
-   Serverless WebRTC pairing (host = offerer, guest = answerer; SDP travels by QR or paste),
-   the encrypted PeerLink (heartbeat + drop detection) and the HostHub (multi-guest). */
+   Serverless WebRTC: the host device IS the server.
+   - Signaling is manual (QR / copy-paste), so no broker, no Cloudflare, no server.js.
+     The invite carries the host's SDP offer + a fresh 256-bit link key, compressed.
+   - Each guest gets its own invite and its own key.
+   - Bulk frames are encrypted per chunk (see crypto.js) and rate-limited by
+     bufferedAmount backpressure, so 10GB+ transfers never blow memory.
+   - Heartbeat every 2s detects drops; the host's session (hub) keeps running
+     until the host explicitly stops it — dropped guests rejoin with one scan. */
 
-import {
-  DIR_HOST, DIR_GUEST, MAGIC_META, MAGIC_BULK,
-  sealFrame, openFrame, deriveKey, makePairCode, randomBytes, u8ToB64, b64ToU8,
-  packPayload, unpackPayload, fnv1a, MAX_META_PLAIN
-} from './crypto.js';
-import { packBulkPlain, unpackBulkPlain } from './transfer.js';
+import { b64, unb64, fnv1a, deriveLinkKeys, MetaCipher, BulkCipher, pack, unpack, LIMITS } from './crypto.js';
+
+export const PROTOCOL = 1;
+const GATHER_MS = 2500;           // wait this long for ICE candidates before packing the SDP
+const HEARTBEAT_MS = 2000;
+const MISSED_RECONNECT = 3;       // ~6s  -> "reconnecting"
+const MISSED_DEAD = 8;            // ~16s -> close
+const MAX_META_RATE = 240;        // control messages per second (burst 480)
 
 export const DEFAULT_STUN = [
   'stun:stun.l.google.com:19302',
@@ -15,346 +23,281 @@ export const DEFAULT_STUN = [
   'stun:stun.cloudflare.com:3478'
 ];
 
-const HB_PING_MS = 3000;   // heartbeat interval
-const HB_DEAD_MS = 12000;  // no inbound frame for this long = dead peer
-
-function rtcConfig(stunList) {
-  return {
-    iceServers: stunList.map(u => ({ urls: u })).filter(s => s.urls),
-    iceCandidatePoolSize: 4
-  };
+function pcConfig(stunList) {
+  const urls = (Array.isArray(stunList) && stunList.length ? stunList : DEFAULT_STUN)
+    .map(s => String(s).trim()).filter(s => /^stuns?:[\w.:\-]+$/i.test(s));
+  return { iceServers: urls.length ? [{ urls }] : [], bundlePolicy: 'max-bundle' };
 }
 
-/* wait for full ICE gathering (non-trickle SDP -> QR contains every candidate,
-   so the connection carries both LAN and public paths and survives route changes) */
-async function gatherComplete(pc, timeoutMs = 4000) {
-  if (pc.iceGatheringState === 'complete') return;
-  await new Promise(res => {
-    const t0 = Date.now();
-    const fin = () => { clearInterval(iv); pc.removeEventListener('icegatheringstatechange', ch); res(); };
-    const ch = () => { if (pc.iceGatheringState === 'complete') fin(); };
-    const iv = setInterval(() => { if (pc.iceGatheringState === 'complete' || Date.now() - t0 > timeoutMs) fin(); }, 100);
-    pc.addEventListener('icegatheringstatechange', ch);
+function waitGathering(pc, ms) {
+  return new Promise(res => {
+    if (pc.iceGatheringState === 'complete') return res();
+    const t = setTimeout(() => res(), ms);
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); }
+    });
   });
 }
-function sdpHasCandidates(sdp) { return /a=candidate:/.test(sdp || ''); }
 
-/* ============================ PeerLink ============================ */
-export class PeerLink {
-  constructor(dc, pc, key, myDir, chunkSize) {
-    this.dc = dc; this.pc = pc; this.key = key;
-    this.myDir = myDir;
-    this.peerDir = myDir === DIR_HOST ? DIR_GUEST : DIR_HOST;
-    this.sendCounter = 0;
-    this.recvCounter = 0;
+/* ===================================================================== */
+export class Link {
+  constructor(role, pc, dc, rawKey, opts = {}) {
+    this.role = role;                      // 'host' | 'guest'
+    this.pc = pc; this.dc = dc;
+    this.peerId = opts.peerId || ('p' + Math.random().toString(36).slice(2, 9));
+    this.chunk = opts.chunk || 131072;
     this.dead = false;
-    this.state = 'open';
-    this.chunk = Math.min(chunkSize || 131072, Math.max(16384, Math.floor((dc.maxMessageSize || 262144) - 64)));
-    this.high = Math.max(this.chunk * 8, 1048576);
-    this.low = Math.max(this.chunk * 2, 262144);
-    this.lastRecvAt = performance.now();
-    this.onmeta = () => {}; this.onbulk = () => {}; this.onstate = () => {}; this.onerror = () => {};
-    this.name = '';
-    this.peerId = '';
-    this._hb = null;
+    this.closing = false;
+    this.lastPong = performance.now();
+    this.missed = 0;
+    this.metaTokens = MAX_META_RATE * 2;
+    this.metaCount = 0;
+    this.streams = new Map();              // streamKey -> { baseIv, cipher }
+    this.sendQ = Promise.resolve();
+    this.onopen = () => {}; this.onmeta = () => {}; this.onbulk = () => {};
+    this.onclose = () => {}; this.onstate = () => {};
+    deriveLinkKeys(rawKey).then(keys => {
+      this.meta = new MetaCipher(keys.metaKey);
+      this.bulk = new BulkCipher(keys.bulkKey);
+      this._wire();
+    }).catch(e => this.close('key-error'));
   }
 
-  start() {
-    this.dc.binaryType = 'arraybuffer';
-    this.dc.bufferedAmountLowThreshold = this.low;
-    this.dc.onmessage = ev => this._recv(new Uint8Array(ev.data));
-    this.dc.onclose = () => this._fail('channel closed');
-    this.dc.onerror = () => this._fail('channel error');
-    if (this.pc) {
-      this.pc.onconnectionstatechange = () => {
-        const s = this.pc.connectionState;
-        if (s === 'failed' || s === 'closed') this._fail('connection ' + s);
-        else if (s === 'disconnected') this._setState('reconnecting');
-        else if (s === 'connected') this._setState('open');
-      };
-    }
-    this._hb = setInterval(() => this._ping(), HB_PING_MS);
-    this._setState('open');
+  _wire() {
+    const dc = this.dc;
+    dc.binaryType = 'arraybuffer';
+    dc.bufferedAmountLowThreshold = Math.min(1 << 20, this.chunk * 8);
+    dc.onmessage = ev => this._onmessage(ev);
+    dc.onopen = () => {
+      this.lastPong = performance.now();
+      this._hb = setInterval(() => this._heartbeat(), HEARTBEAT_MS);
+      this._rf = setInterval(() => this._refill(), 1000);
+      this.onopen(this);
+    };
+    dc.onclose = () => this.close(this.closing ? 'closed' : 'dropped');
+    dc.onerror = () => {};
+    this.pc.onconnectionstatechange = () => {
+      const s = this.pc.connectionState;
+      if (s === 'failed' || s === 'closed' || s === 'disconnected') {
+        // transient 'disconnected' is survived by SCTP; only give up when it hard-fails
+        if (s === 'failed' || s === 'closed') this.close(s === 'closed' ? 'closed' : 'failed');
+      }
+    };
   }
 
-  _ping() {
+  _heartbeat() {
     if (this.dead) return;
-    if (performance.now() - this.lastRecvAt > HB_DEAD_MS) {
-      this._fail('peer timed out');
+    const idle = performance.now() - this.lastPong;
+    if (idle > HEARTBEAT_MS * MISSED_DEAD) { this.close('timeout'); return; }
+    if (idle > HEARTBEAT_MS * MISSED_RECONNECT) this.onstate('reconnecting');
+    this.sendMetaNow({ t: 'ping', ts: Date.now() });
+  }
+
+  _onmessage(ev) {
+    if (this.dead) return;
+    const u8 = new Uint8Array(ev.data);
+    if (u8.length > LIMITS.meta + 64) { this.close('oversize'); return; }
+    const kind = u8[0];
+    if (kind === 0x01) {
+      if (--this.metaTokens < 0) { this.close('flood'); return; }
+      this.meta.decrypt(u8.subarray(1)).then(obj => {
+        if (!obj || typeof obj !== 'object' || typeof obj.t !== 'string') return;
+        if (obj.t === 'pong') { this.lastPong = performance.now(); this.missed = 0; return; }
+        if (obj.t === 'ping') { this.sendMetaNow({ t: 'pong', ts: obj.ts }); return; }
+        if (obj.t === 'bye') { this.closing = true; this.close('bye'); return; }
+        this.onmeta(obj);
+      }).catch(() => this.close('bad-meta'));
       return;
     }
-    try { this.sendMeta({ t: '__ping' }); } catch { this._fail('send failed'); }
+    if (kind === 0x02) {
+      if (u8.length < 10) return;
+      const streamKey = (u8[1] << 24 | u8[2] << 16 | u8[3] << 8 | u8[4]) >>> 0;
+      const seq = (u8[5] << 24 | u8[6] << 16 | u8[7] << 8 | u8[8]) >>> 0;
+      const st = this.streams.get(streamKey);
+      if (!st) return;
+      st.cipher.decrypt(st.baseIv, seq, u8.subarray(9)).then(r => {
+        this.onbulk(streamKey, seq, r.offset, r.data);
+      }).catch(() => this.close('bad-chunk'));
+    }
   }
 
-  _recv(wire) {
-    if (this.dead) return;
-    this.lastRecvAt = performance.now();
-    // serialize: counter checks must follow arrival order, async decrypts may finish out of order
-    this._recvChain = (this._recvChain || Promise.resolve()).then(async () => {
-      if (this.dead) return;
-      const r = await openFrame(this.key, this.peerDir, this.recvCounter, wire);
-      if (this.dead) return;
-      if (r.err) { this.onerror(r.err); this._fail('protocol ' + r.err); return; }
-      this.recvCounter++;
-      if (r.magic === MAGIC_META) {
-        let obj = null;
-        try { obj = JSON.parse(new TextDecoder().decode(r.pt)); } catch { this._fail('bad meta'); return; }
-        if (obj && typeof obj.t === 'string' && obj.t.length <= 24) this.onmeta(obj);
-      } else {
-        const b = unpackBulkPlain(r.pt);
-        if (!b) { this._fail('bad bulk'); return; }
-        this.onbulk(b.fid, b.seq, b.offset, b.payload);
-      }
-    }).catch(() => this._fail('recv error'));
+  /* refill rate tokens */
+  _refill() {
+    this.metaTokens = Math.min(MAX_META_RATE * 2, this.metaTokens + MAX_META_RATE / 10);
   }
 
-  /* All sends go through one chain: concurrent async encrypts can resolve out of
-     order, which would scramble the counter order on the wire and trip the
-     receiver's replay protection. Serializing keeps frames strictly ordered. */
-  sendMeta(obj) {
-    if (this.dead) return Promise.reject(new Error('link dead'));
-    const json = JSON.stringify(obj);
-    if (json.length > MAX_META_PLAIN) return Promise.reject(new Error('meta too large'));
-    const plain = new TextEncoder().encode(json);
-    this._sendChain = (this._sendChain || Promise.resolve()).then(async () => {
-      if (this.dead) throw new Error('link dead');
-      const w = await sealFrame(this.key, this.myDir, this.sendCounter++, MAGIC_META, plain);
-      this._sendWire(w);
-    });
-    return this._sendChain;
+  /* ---- sending ---- */
+  registerStream(fid, baseIv) {
+    const key = fnv1a(fid);
+    this.streams.set(key, { baseIv, cipher: this.bulk });
+    return key;
   }
-  sendMetaNow(obj) { // fire-and-forget variant used in hot paths
-    this.sendMeta(obj).catch(() => {});
+  dropStream(fid) { this.streams.delete(fnv1a(fid)); }
+
+  sendMetaNow(obj) {
+    if (this.dead || !this.meta || this.dc.readyState !== 'open') return;
+    this.sendQ = this.sendQ.then(() => this.meta.encrypt(obj)).then(u8 => {
+      const frame = new Uint8Array(u8.length + 1);
+      frame[0] = 0x01; frame.set(u8, 1);
+      this._sendFrame(frame);
+    }).catch(() => {});
+  }
+  sendMeta(obj) { this.sendMetaNow(obj); return this.sendQ; }
+
+  async sendBulk(streamKey, seq, offset, data) {
+    const st = this.streams.get(streamKey);
+    if (!st || this.dead || this.dc.readyState !== 'open') throw new Error('link closed');
+    const ct = await st.cipher.encrypt(st.baseIv, seq, offset, data);
+    const frame = new Uint8Array(ct.length + 9);
+    frame[0] = 0x02;
+    frame[1] = (streamKey >>> 24) & 255; frame[2] = (streamKey >>> 16) & 255;
+    frame[3] = (streamKey >>> 8) & 255; frame[4] = streamKey & 255;
+    frame[5] = (seq >>> 24) & 255; frame[6] = (seq >>> 16) & 255;
+    frame[7] = (seq >>> 8) & 255; frame[8] = seq & 255;
+    frame.set(ct, 9);
+    this._sendFrame(frame);
+    await this._drain();
   }
 
-  sendBulk(fid, seq, offset, u8) {
-    if (this.dead) return Promise.reject(new Error('link dead'));
-    if (this.dc.readyState !== 'open') return Promise.reject(new Error('channel not open'));
-    const plain = packBulkPlain(fid, seq, offset, u8);
-    this._sendChain = (this._sendChain || Promise.resolve()).then(async () => {
-      if (this.dead) throw new Error('link dead');
-      if (this.dc.readyState !== 'open') throw new Error('channel not open');
-      if (this.dc.bufferedAmount > this.high) await this._waitLow();
-      if (this.dead) throw new Error('link dead');
-      const w = await sealFrame(this.key, this.myDir, this.sendCounter++, MAGIC_BULK, plain);
-      this._sendWire(w);
-    });
-    return this._sendChain;
+  _sendFrame(frame) {
+    try { this.dc.send(frame); } catch { this.close('send-failed'); }
   }
-
-  _sendWire(w) {
-    if (this.dead || this.dc.readyState !== 'open') throw new Error('channel not open');
-    this.dc.send(w.buffer);
-  }
-
-  _waitLow() {
+  _drain() {
+    const dc = this.dc;
+    if (dc.bufferedAmount <= dc.bufferedAmountLowThreshold) return Promise.resolve();
     return new Promise(res => {
-      let settled = false;
-      const fin = () => { if (!settled) { settled = true; clearInterval(iv); this.dc.removeEventListener('bufferedamountlow', fin); res(); } };
-      const iv = setInterval(() => { if (this.dead || this.dc.readyState !== 'open' || this.dc.bufferedAmount <= this.low) fin(); }, 120);
-      this.dc.addEventListener('bufferedamountlow', fin);
-      if (this.dc.bufferedAmount <= this.low) fin();
+      const done = () => { dc.removeEventListener('bufferedamountlow', done); clearTimeout(t); res(); };
+      const t = setTimeout(done, 8000);
+      dc.addEventListener('bufferedamountlow', done);
     });
   }
 
-  _setState(s) { if (this.state !== s) { this.state = s; this.onstate(s); } }
-  _fail(reason) {
+  close(reason = 'closed') {
     if (this.dead) return;
     this.dead = true;
-    this.state = 'lost';
-    clearInterval(this._hb);
-    try { this.dc.close(); } catch {}
-    try { this.pc && this.pc.close(); } catch {}
-    this.onstate('lost', reason);
-  }
-  close(reason) {
-    if (!this.dead) {
-      try { this.sendMetaNow({ t: '__bye' }); } catch {}
-    }
-    this._fail(reason || 'closed');
+    if (this._hb) clearInterval(this._hb);
+    if (this._rf) clearInterval(this._rf);
+    try { this.dc.onmessage = null; this.dc.onclose = null; this.dc.close(); } catch {}
+    try { this.pc.onconnectionstatechange = null; this.pc.close(); } catch {}
+    this.onclose(reason);
   }
 }
 
-/* ============================ HostHub (host side) ============================ */
-export class HostHub {
+/* ===================================================================== */
+/* Host side: one hub, many guests, one fresh invite per guest.          */
+export class Hub {
   constructor(opts = {}) {
-    this.stun = opts.stun || DEFAULT_STUN;
     this.chunk = opts.chunk || 131072;
-    this.peers = new Map();      // peerId -> {link, name, id}
-    this.pending = new Map();    // inviteId -> {pc, dc, code, salt}
-    this.onPeer = () => {};      // (link)
-    this.onLeft = () => {};      // (link, reason)
-    this.onInvite = () => {};    // ()
-    this._inviteSeq = 0;
+    this.stun = opts.stun;
+    this.links = new Map();          // peerId -> Link
+    this.pending = null;             // {pc, dc, key, payload, code}
+    this.onlink = () => {}; this.onleft = () => {};
+    this.onmeta = () => {}; this.onbulk = () => {};
+    this.onstate = () => {};
+    this.closed = false;
   }
 
-  get viewers() { return this.peers.size; }
+  get count() { return this.links.size; }
 
-  async makeInvite() {
-    const code = makePairCode();
-    const salt = u8ToB64(randomBytes(16));
-    const mk = () => {
-      const pc = new RTCPeerConnection(rtcConfig(this.stun));
-      const dc = pc.createDataChannel('eWiShare', { ordered: true });
-      const entry = { pc, dc, code, salt, opened: false };
-      // attach BEFORE any await: with instant ICE the channel can open while we still await
-      dc.onopen = () => this._onOpen(entry);
-      dc.onerror = () => { try { pc.close(); } catch {} };
-      return entry;
+  /* create a fresh invite for the next guest */
+  async newInvite(meta = {}) {
+    this._dropPending();
+    const pc = new RTCPeerConnection(pcConfig(this.stun));
+    const dc = pc.createDataChannel('ewi', { ordered: true });
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitGathering(pc, GATHER_MS);
+    const sdp = pc.localDescription.sdp;
+    const code = meta.code;
+    const payload = await pack({ v: PROTOCOL, r: 'invite', sdp, k: b64(key), code, name: meta.name || '' });
+    this.pending = { pc, dc, key, payload, code };
+    return { code, payload };
+  }
+
+  /* host accepts a guest's reply code -> returns the live link */
+  async acceptReply(payload) {
+    const p = this.pending;
+    if (!p) throw new Error('No invite — create one first');
+    const obj = await unpack(payload);
+    if (obj.v !== PROTOCOL || obj.r !== 'reply' || typeof obj.sdp !== 'string') throw new Error('Invalid reply code');
+    await p.pc.setRemoteDescription({ type: 'answer', sdp: obj.sdp });
+    this.pending = null;
+    const link = new Link('host', p.pc, p.dc, p.key, { chunk: this.chunk });
+    return this._adopt(link);
+  }
+
+  _adopt(link) {
+    this.links.set(link.peerId, link);
+    link.onmeta = obj => this.onmeta(link, obj);
+    link.onbulk = (k, s, o, d) => this.onbulk(link, k, s, o, d);
+    link.onstate = s => this.onstate(link, s);
+    link.onclose = reason => {
+      if (this.links.get(link.peerId) === link) this.links.delete(link.peerId);
+      this.onleft(link, reason);
     };
-    let entry = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const e = mk();
-      await e.pc.setLocalDescription(await e.pc.createOffer());
-      await gatherComplete(e.pc);
-      if (sdpHasCandidates(e.pc.localDescription && e.pc.localDescription.sdp)) { entry = e; break; }
-      try { e.pc.close(); } catch {} // no candidates gathered (network hiccup) — retry
-      await new Promise(r => setTimeout(r, 250));
+    link.onopen = () => {
+      link.sendMetaNow({ t: 'hello', v: PROTOCOL, name: this._name || '' });
+      this.onlink(link);
+    };
+    return link;
+  }
+
+  set helloName(n) { this._name = String(n || '').slice(0, LIMITS.name); }
+  get helloName() { return this._name || ''; }
+
+  broadcast(obj, except) {
+    for (const l of this.links.values()) if (l !== except) l.sendMetaNow(obj);
+  }
+
+  _dropPending() {
+    if (!this.pending) return;
+    try { this.pending.dc.close(); } catch {}
+    try { this.pending.pc.close(); } catch {}
+    this.pending = null;
+  }
+
+  closeAll(reason = 'stopped') {
+    this.closed = true;
+    this._dropPending();
+    for (const l of this.links.values()) {
+      l.closing = true;
+      l.sendMetaNow({ t: 'bye', reason });
+      setTimeout(() => l.close('stopped'), 120);
     }
-    if (!entry) entry = mk(); // last resort
-    const inviteId = (++this._inviteSeq).toString(36) + '-' + u8ToB64(randomBytes(3)).slice(0, 4);
-    const payload = { v: 2, i: inviteId, c: code, s: salt, o: entry.pc.localDescription.sdp };
-    this.pending.set(inviteId, entry);
-    if (this.pending.size > 6) { // drop oldest stale invite
-      const first = this.pending.keys().next().value;
-      const p = this.pending.get(first);
-      if (p) { try { p.pc.close(); } catch {} }
-      this.pending.delete(first);
-    }
-    const payloadStr = await packPayload(payload);
-    this.onInvite();
-    return { payloadStr, code, inviteId };
-  }
-
-  async _onOpen(entry) {
-    if (entry.opened || this._ending) return;
-    entry.opened = true;
-    // buffer any frames that arrive while we derive the key (~300ms)
-    const early = [];
-    entry.dc.onmessage = ev => early.push(ev.data);
-    const key = await deriveKey(entry.code, entry.salt);
-    const link = new PeerLink(entry.dc, entry.pc, key, DIR_HOST, this.chunk);
-    this._wire(link); // start() reassigns dc.onmessage
-    for (const m of early) { try { link._recv(new Uint8Array(m)); } catch {} } // replay in order
-  }
-
-  async acceptReply(payloadStr) {
-    let reply;
-    try { reply = await unpackPayload(payloadStr); } catch { return { ok: false, err: 'unreadable reply' }; }
-    if (!reply || reply.v !== 2 || !reply.i || !reply.a) return { ok: false, err: 'malformed reply' };
-    const entry = this.pending.get(reply.i);
-    if (!entry) return { ok: false, err: 'invite expired — show the latest invite QR' };
-    try {
-      await entry.pc.setRemoteDescription({ type: 'answer', sdp: reply.a });
-    } catch { return { ok: false, err: 'bad answer SDP' }; }
-    this.pending.delete(reply.i);
-    if (entry.dc.readyState === 'open') this._onOpen(entry); // already open (fast ICE) — event missed
-    return { ok: true };
-  }
-
-  _wire(link) {
-    const hub = this;
-    link.onmeta = obj => hub._onMeta(link, obj);
-    link.onstate = (s, why) => hub._onState(link, s, why);
-    link.start();
-  }
-
-  _onMeta(link, obj) {
-    if (obj.t === 'hello') {
-      const id = String(obj.id || '').slice(0, 16) || ('p' + Math.random().toString(36).slice(2, 8));
-      const name = String(obj.name || 'Guest').slice(0, 40);
-      link.peerId = id; link.name = name;
-      if (!this.peers.has(id)) this.peers.set(id, { link, name });
-      link.sendMetaNow({ t: 'welcome', id, films: 'sync' });
-      this.onPeer(link, name);
-    } else if (this.onAppMeta) {
-      this.onAppMeta(link, obj);
-    }
-  }
-
-  _onState(link, s, why) {
-    if (s === 'lost' && link.peerId) {
-      const gone = this.peers.get(link.peerId);
-      this.peers.delete(link.peerId);
-      this.onLeft(link, why || '', gone ? gone.name : link.name);
-      // notify remaining peers
-      this.broadcast({ t: 'peer-left', name: gone ? gone.name : (link.name || 'A guest') });
-    }
-  }
-
-  broadcast(obj) { for (const p of this.peers.values()) { try { p.link.sendMetaNow(obj); } catch {} } }
-
-  endSession() {
-    this.broadcast({ t: 'bye' });
-    for (const p of this.peers.values()) { try { p.link.close('host ended'); } catch {} }
-    this.peers.clear();
-    for (const p of this.pending.values()) { try { p.pc.close(); } catch {} }
-    this.pending.clear();
+    this.links.clear();
   }
 }
 
-/* ============================ GuestClient ============================ */
-export class GuestClient {
-  constructor(opts = {}) {
-    this.stun = opts.stun || DEFAULT_STUN;
-    this.chunk = opts.chunk || 131072;
-    this.link = null;
-    this.onlink = () => {};
-    this.onpayload = () => {}; // reply string ready for host to scan
+/* ===================================================================== */
+/* Guest side: join from an invite, produce a reply, keep the link.      */
+/* Returns the reply immediately (the host needs it to open the channel);
+   `linkPromise` resolves once the data channel is live.                  */
+export async function guestJoin(payload, opts = {}) {
+  const obj = await unpack(payload);
+  if (obj.v !== PROTOCOL || obj.r !== 'invite' || typeof obj.sdp !== 'string' || typeof obj.k !== 'string') {
+    throw new Error('Invalid invite code');
   }
-
-  async join(payloadStr) {
-    const inv = await unpackPayload(payloadStr);
-    if (!inv || inv.v !== 2 || !inv.o || !inv.c || !inv.s) throw new Error('unreadable invite');
-    this.code = inv.c; this.salt = inv.s;
-    this._early = [];
-    let answerSdp = null, pc = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      pc = new RTCPeerConnection(rtcConfig(this.stun));
-      this.pc = pc;
-      this._early = [];
-      this._dc = null;
-      await pc.setRemoteDescription({ type: 'offer', sdp: inv.o });
-      await pc.setLocalDescription(await pc.createAnswer());
-      await gatherComplete(pc);
-      answerSdp = pc.localDescription.sdp;
-      if (sdpHasCandidates(answerSdp)) break;
-      try { pc.close(); } catch {} // no candidates — retry with a fresh pc
-      await new Promise(r => setTimeout(r, 250));
-    }
+  const key = unb64(obj.k);
+  if (key.length !== 32) throw new Error('Invalid invite key');
+  const pc = new RTCPeerConnection(pcConfig(opts.stun));
+  await pc.setRemoteDescription({ type: 'offer', sdp: obj.sdp });
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  await waitGathering(pc, GATHER_MS);
+  const reply = await pack({ v: PROTOCOL, r: 'reply', sdp: pc.localDescription.sdp });
+  const linkPromise = new Promise((res, rej) => {
+    const t = setTimeout(() => { try { pc.close(); } catch {} rej(new Error('Host did not confirm the connection')); }, 45000);
     pc.ondatachannel = ev => {
-      const ch = ev.channel;
-      ch.onmessage = e => this._early.push(e.data); // buffer until the link is wired
-      this._dc = ch;
-      this._scheduleLink();
+      clearTimeout(t);
+      const link = new Link('guest', pc, ev.channel, key, { chunk: opts.chunk || 131072 });
+      link.onopen = () => link.sendMetaNow({ t: 'hello', v: PROTOCOL, name: opts.name || '' });
+      res(link);
     };
-    const reply = { v: 2, i: inv.i, a: answerSdp };
-    const replyStr = await packPayload(reply);
-    this.onpayload(replyStr);
-    return { replyStr, code: inv.c };
-  }
-
-  async _scheduleLink() {
-    if (this._linkBusy) return;
-    this._linkBusy = true;
-    try {
-      const key = await deriveKey(this.code, this.salt);
-      const ch = this._dc;
-      for (;;) {
-        if (!ch) return; // no datachannel yet — datachannel event will re-schedule
-        if (ch.readyState === 'open') break;
-        await new Promise(r => setTimeout(r, 120));
-      }
-      const link = new PeerLink(ch, this.pc, key, DIR_GUEST, this.chunk);
-      this.link = link;
-      this.onlink(link);   // synchronous wiring (assigns onmeta/onbulk/onstate)
-      link.start();        // attach transport handlers + heartbeat — CRITICAL: without it the guest never receives
-      for (const m of this._early) { try { link._recv(new Uint8Array(m)); } catch {} } // replay in order
-      this._early = [];
-    } finally { this._linkBusy = false; }
-  }
-
-  sayHello(link, name, id) {
-    link.sendMetaNow({ t: 'hello', name, id });
-  }
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') { clearTimeout(t); rej(new Error('Connection failed')); }
+    };
+  });
+  linkPromise.catch(() => {});           // never leave an unhandled rejection
+  return { reply, code: obj.code || '', linkPromise };
 }

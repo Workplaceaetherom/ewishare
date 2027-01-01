@@ -1,17 +1,16 @@
 {
-  "name": "eWiShare — Private Screenings",
+  "name": "eWiShare — Private Screenings & Sharing",
   "short_name": "eWiShare",
-  "description": "Encrypted serverless peer-to-peer film screenings, chat and file sharing. Any device can be the server.",
-  "start_url": "./index.html",
+  "description": "Encrypted, serverless film screenings, chat and file sharing. Your device is the server.",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
+  "orientation": "portrait",
   "background_color": "#0b1020",
   "theme_color": "#0b1020",
-  "categories": ["entertainment", "social", "utilities"],
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
